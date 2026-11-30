@@ -292,15 +292,15 @@
       }
       var through = 0, TRIALS = 300;
       for (var i = 0; i < TRIALS; i++) if (drop(200, 2000, false) > 0) through++;
-      // Planet Mode's cap is 2.5 times higher: a short rod's first hit can spin it past 3 rad a step and
-      // carry its far end over in the same step, so a few of these may end more than a thickness past.
+      // From 2000 to the cap, a short rod's first hit can spin it past 3 rad a step and carry its far end
+      // over in the same step, so a few of these may end more than a thickness past.
       seed = 777;
       var planetThrough = 0, PLANET_TRIALS = 200;
-      for (i = 0; i < PLANET_TRIALS; i++) if (drop(2000, PhysicsEngine.MUTUAL_GRAVITY_MAX_SPEED, true) > 20) planetThrough++;
+      for (i = 0; i < PLANET_TRIALS; i++) if (drop(2000, PhysicsEngine.MAX_SPEED, true) > 20) planetThrough++;
       // The GPU runs the hard cases: a rod at the cap landing on one end, one spinning at 30 rad/s, and
-      // two at Planet Mode's cap.
-      var cases = [pair(0.1, 300, PhysicsEngine.MAX_SPEED, 0), pair(0.4, 420, 600, 30), pair(0.4, 300, PhysicsEngine.MUTUAL_GRAVITY_MAX_SPEED, 30, 140, true), pair(0.05, 300, PhysicsEngine.MUTUAL_GRAVITY_MAX_SPEED, 0, 300, true)];
-      var names = ["at the cap", "spinning", "at Planet Mode's cap, spinning", "at Planet Mode's cap, 300px"], detail = [], pass = through === 0 && planetThrough <= 2;
+      // two at the cap in Planet Mode.
+      var cases = [pair(0.1, 300, PhysicsEngine.MAX_SPEED, 0), pair(0.4, 420, 600, 30), pair(0.4, 300, PhysicsEngine.MAX_SPEED, 30, 140, true), pair(0.05, 300, PhysicsEngine.MAX_SPEED, 0, 300, true)];
+      var names = ["at the cap", "spinning", "at the cap in Planet Mode, spinning", "at the cap in Planet Mode, 300px"], detail = [], pass = through === 0 && planetThrough <= 2;
       cases.forEach(function (sc, ci) {
         var js = PhysicsEngine.runTrajectory(sc, 120, DT), f32 = PhysicsGPU.runSceneOnGPU(sc, 120, "f32"), df = PhysicsGPU.runSceneOnGPU(sc, 120, "df");
         var gap = 0;
@@ -794,7 +794,7 @@
       "precision highp float;",
       "out vec4 fragColor;",
       "",
-      PhysicsGPU.libraryGLSL("f32", PhysicsEngine.speedCapFor(scene), PhysicsEngine.frictionRate(scene)),
+      PhysicsGPU.libraryGLSL("f32", PhysicsEngine.frictionRate(scene)),
       "",
       "void main() {",
       "  float worldX = " + PhysicsGPU.fnum(worldX) + ";",
@@ -855,7 +855,7 @@
     }
     var fs = [
       "#version 300 es", "precision highp float;", "out vec4 fragColor;", "",
-      PhysicsGPU.libraryGLSL("f32", PhysicsEngine.speedCapFor(scene), PhysicsEngine.frictionRate(scene)), "",
+      PhysicsGPU.libraryGLSL("f32", PhysicsEngine.frictionRate(scene)), "",
       stepOnceSrc, "",
       "void main() {",
       "  float worldX = " + PhysicsGPU.fnum(worldX) + ";",
@@ -1427,19 +1427,19 @@
 
   addTest(
     "findWrapStopStep: interpolated value matches hand-derived kinematics exactly",
-    "sanity check on the actual formula, not just 'is it smooth', a circle already at MAX_SPEED (terminal velocity) has a closed-form answer: it stops with its center on the edge, at the instant distance / MAX_SPEED, independent of exactly which step notices",
+    "sanity check on the actual formula, not just 'is it smooth', a circle coasting at constant speed has a closed-form answer: it stops with its center on the edge, at the instant distance / speed, independent of exactly which step notices",
     function () {
-      // Launched already at MAX_SPEED: gravity adds, the clamp removes, so it
-      // descends at exactly MAX_SPEED whatever that constant is.
+      // A lone body in Planet Mode feels no pull, and under the speed cap's knee keeps its speed.
+      var speed = 3000;
       var scene = {
         bodies: [PhysicsEngine.createCircle(600, 50, 20, false)],
         hinges: [], xInput: null, yInput: { body: 0, property: "y" },
-        frameWidth: 1198, frameHeight: 1128,
+        frameWidth: 1198, frameHeight: 1128, mutualGravity: true,
       };
-      scene.bodies[0].vy = PhysicsEngine.MAX_SPEED;
+      scene.bodies[0].vy = speed;
       var result = runWrapStopStepAtPoint(scene, 0, 0, 500);
       var err = Math.abs(result.y - 1128);
-      var steps = result.step + result.tFrac / DT, expectedSteps = (1128 - 50) / (PhysicsEngine.MAX_SPEED * DT);
+      var steps = result.step + result.tFrac / DT, expectedSteps = (1128 - 50) / (speed * DT);
       var detail = "interpolated y=" + result.y.toFixed(4) + " (want the edge, 1128), error=" + err.toFixed(6) + "px; crossing at " + steps.toFixed(4) +
         " steps, hand-derived " + expectedSteps.toFixed(4);
       return { pass: err < 1e-6 && Math.abs(steps - expectedSteps) < 1e-6, detail: detail };
@@ -1490,7 +1490,7 @@
         var fullW = PhysicsGPU.fnum(frame.width), fullH = PhysicsGPU.fnum(frame.height);
         var fs = [
           "#version 300 es", "precision highp float;", "out vec4 fragColor;", "",
-          PhysicsGPU.libraryGLSL("f32", PhysicsEngine.speedCapFor(scene), PhysicsEngine.frictionRate(scene)), "",
+          PhysicsGPU.libraryGLSL("f32", PhysicsEngine.frictionRate(scene)), "",
           PhysicsGPU.generateStepOnceGLSL(1, consts, [], [], frame), "",
           "void main() {",
           "  Body body0 = Body(" + PhysicsGPU.fnum(consts[0].x + worldX) + ", " + PhysicsGPU.fnum(consts[0].y + worldY) + ", " + PhysicsGPU.fnum(consts[0].angle) + ", 0.0, 0.0, 0.0);",
@@ -2285,7 +2285,7 @@
     var src = [
       "#version 300 es", "precision highp float;", "out vec4 fragColor;", "",
       // Speed cap and gravity mode are per-scene; forward them.
-      PhysicsGPU.libraryGLSL(precision, PhysicsEngine.speedCapFor(scene), PhysicsEngine.frictionRate(scene)), "",
+      PhysicsGPU.libraryGLSL(precision, PhysicsEngine.frictionRate(scene)), "",
       "const " + B.scalar + " worldX = " + B.lit(worldX) + ";",
       "const " + B.scalar + " worldY = " + B.lit(worldY) + ";", "",
       PhysicsGPU.generateStepOnceGLSL(initial.n, initial.consts, initial.pairs, initial.hingeAnchors, frame, precision, scene.mutualGravity, PhysicsEngine.collisionsEnabled(scene), initial.springs), "",
@@ -2314,7 +2314,7 @@
     }
     var src = [
       "#version 300 es", "precision highp float;", "out vec4 fragColor;", "",
-      PhysicsGPU.libraryGLSL("df", PhysicsEngine.speedCapFor(scene), PhysicsEngine.frictionRate(scene)), "",
+      PhysicsGPU.libraryGLSL("df", PhysicsEngine.frictionRate(scene)), "",
       PhysicsGPU.generateStepOnceGLSL(initial.n, initial.consts, initial.pairs, initial.hingeAnchors, frame, "df", scene.mutualGravity, PhysicsEngine.collisionsEnabled(scene), initial.springs), "",
       "void main() {",
       // k*dx may be float32; the ADD onto x0 is what needs df, as in the grid shader.
@@ -2347,7 +2347,7 @@
     }
     var src = [
       "#version 300 es", "precision highp float;", "out vec4 fragColor;", "",
-      PhysicsGPU.libraryGLSL(precision, PhysicsEngine.speedCapFor(scene), PhysicsEngine.frictionRate(scene)), "",
+      PhysicsGPU.libraryGLSL(precision, PhysicsEngine.frictionRate(scene)), "",
       "const " + B.scalar + " worldX = " + B.lit(worldX) + ";",
       "const " + B.scalar + " worldY = " + B.lit(worldY) + ";", "",
       PhysicsGPU.generateStepOnceGLSL(initial.n, initial.consts, initial.pairs, initial.hingeAnchors, frame, precision, scene.mutualGravity, PhysicsEngine.collisionsEnabled(scene), initial.springs), "",
@@ -2798,7 +2798,7 @@
     var nudgeLines = nudges.map(function (dx, k) { return "  if (k == " + (k + 1) + ") nudge = " + PhysicsGPU.fnum(dx) + ";"; });
     var src = [
       "#version 300 es", "precision highp float;", "out vec4 fragColor;", "",
-      PhysicsGPU.libraryGLSL(precision, PhysicsEngine.speedCapFor(scene), PhysicsEngine.frictionRate(scene)), "",
+      PhysicsGPU.libraryGLSL(precision, PhysicsEngine.frictionRate(scene)), "",
       PhysicsGPU.generateStepOnceGLSL(initial.n, initial.consts, initial.pairs, initial.hingeAnchors, frame, precision, scene.mutualGravity, PhysicsEngine.collisionsEnabled(scene), initial.springs), "",
       "void main() {",
       "  int texel = int(gl_FragCoord.x); int k = texel % " + count + "; bool wantY = texel >= " + count + ";",
@@ -3620,35 +3620,24 @@
   );
 
   addTest(
-    "The speed cap is raised for Mutual Gravity and unchanged for ordinary gravity",
-    "reported as an orbit dropping to a lower one on its first pass and then looking correct forever after. The cause was MAX_SPEED: a close perihelion legitimately needs ~2000px/s, and clamping it to 1000 deleted that energy once, after which the smaller orbit never reached the cap again, which is why it then looked stable. Raised only for Mutual Gravity, so every existing downward-gravity scene, and every fractal image already rendered from one, is untouched",
+    "One soft speed cap, with or without Mutual Gravity",
+    "reported as an orbit dropping to a lower one on its first pass and then looking correct forever after: a close perihelion legitimately needs ~2000px/s, and a hard clamp at 1000 deleted that energy once. The cap is soft and the same for every scene: a speed under its knee is untouched and an absurd one is braked to near the cap in one step",
     function () {
-      var plain = PhysicsEngine.speedCapFor({ mutualGravity: false });
-      var mutual = PhysicsEngine.speedCapFor({ mutualGravity: true });
-
-      // A body under ordinary gravity must still be held at the lower ceiling.
-      var falling = {
-        bodies: [PhysicsEngine.createCircle(500, 0, 20, false)], hinges: [],
-      };
-      falling.bodies[0].vy = 100000; // absurd, purely to drive it into the clamp
-      PhysicsEngine.step(falling, DT);
-      var plainClamped = Math.hypot(falling.bodies[0].vx, falling.bodies[0].vy);
-
-      // The same absurd speed under Mutual Gravity clamps to the higher one.
-      var orbiting = {
-        mutualGravity: true,
-        bodies: [PhysicsEngine.createCircle(500, 0, 20, false)], hinges: [],
-      };
-      orbiting.bodies[0].vy = 100000;
-      PhysicsEngine.step(orbiting, DT);
-      var mutualClamped = Math.hypot(orbiting.bodies[0].vx, orbiting.bodies[0].vy);
-
+      function stepAt(vy, planet) {
+        var s = { mutualGravity: planet, bodies: [PhysicsEngine.createCircle(500, 0, 20, false)], hinges: [] };
+        s.bodies[0].vy = vy;
+        PhysicsEngine.step(s, DT);
+        return Math.hypot(s.bodies[0].vx, s.bodies[0].vy);
+      }
+      var knee = PhysicsEngine.softSpeedCap(PhysicsEngine.MAX_SPEED).knee;
+      var plainFast = stepAt(100000, false), planetFast = stepAt(100000, true), planetSlow = stepAt(3000, true);
+      // Ordinary gravity adds g*dt to a speed under the knee.
+      var plainSlow = stepAt(3000, false), plainGain = plainSlow - (3000 + PhysicsEngine.GRAVITY * DT);
       return {
-        pass: plain === 2000 && mutual === 5000 &&
-          Math.abs(plainClamped - 2000) < 1e-6 && Math.abs(mutualClamped - 5000) < 1e-6,
-        detail: "ordinary gravity caps at " + plain + " (a body launched at 100000 came out at " +
-          plainClamped.toFixed(1) + "), Mutual Gravity at " + mutual + " (came out at " +
-          mutualClamped.toFixed(1) + ")",
+        pass: PhysicsEngine.MAX_SPEED === 5000 && knee === 4000 && planetFast > 5000 && planetFast < 6000 &&
+          Math.abs(plainFast - planetFast) < 20 && planetSlow === 3000 && Math.abs(plainGain) < 1e-9,
+        detail: "brakes past " + knee + ": 100000 came out at " + plainFast.toFixed(1) + " with ordinary gravity and " + planetFast.toFixed(1) +
+          " in Planet Mode; 3000 came out at " + plainSlow.toFixed(3) + " and " + planetSlow,
       };
     }
   );
@@ -4921,7 +4910,7 @@
       function has(src) { return src.indexOf("const float FRICTION = " + PhysicsGPU.fnum(k) + ";") !== -1; }
       var traj32 = PhysicsGPU.compileSceneToTrajectoryGLSL(scene, 10, "f32").fragmentSource, trajDf = PhysicsGPU.compileSceneToTrajectoryGLSL(scene, 10, "df").fragmentSource;
       var hover32 = PhysicsGridCodegen.compileHoverTrajectoryGLSL(scene, 0, 0, 10, "f32").fragmentSource, hoverDf = PhysicsGridCodegen.compileHoverTrajectoryGLSL(scene, 0, 0, 10, "df").fragmentSource;
-      var grid = PhysicsGPU.libraryGLSL("df", PhysicsEngine.speedCapFor(scene), PhysicsEngine.frictionRate(scene));
+      var grid = PhysicsGPU.libraryGLSL("df", PhysicsEngine.frictionRate(scene));
       function hasDf(src) { return /const MF DF_FRICTION = /.test(src) && /DF_FRICTION_STEP_DECAY/.test(src) && /dfFrictionPhi/.test(src); }
       var reach = has(traj32) && hasDf(trajDf) && has(hover32) && hasDf(hoverDf) && has(grid) && hasDf(grid);
       // The whole-step factors at three and four words come from an exact rational series: their words must sum to exp(-x).
@@ -6182,7 +6171,7 @@
       "uniform highp sampler2DArray u_state;",
       "uniform bool u_init;", "uniform int u_steps;", "uniform int u_group;",
       PhysicsGridCodegen.generatePlaybackStateOutputsGLSL(layersPerGroup).join("\n"), "",
-      PhysicsGPU.libraryGLSL(precision, PhysicsEngine.speedCapFor(scene), PhysicsEngine.frictionRate(scene)), "",
+      PhysicsGPU.libraryGLSL(precision, PhysicsEngine.frictionRate(scene)), "",
       PhysicsGPU.generateStepOnceGLSL(initial.n, initial.consts, initial.pairs, initial.hingeAnchors, frame, precision,
         scene.mutualGravity, PhysicsEngine.collisionsEnabled(scene), initial.springs), "",
       "void main() {",

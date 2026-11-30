@@ -499,8 +499,8 @@
   function velocityFromDrag(drag) {
     var vx = (drag.current.x - drag.start.x) * VELOCITY_DRAG_SCALE;
     var vy = (drag.current.y - drag.start.y) * VELOCITY_DRAG_SCALE;
-    // Clamp as the engine does on its first step, so the arrow shows the real start speed.
-    var cap = PhysicsEngine.speedCapFor(scene);
+    // Clamped to the speed cap, past which the engine brakes it.
+    var cap = PhysicsEngine.MAX_SPEED;
     var speed = Math.sqrt(vx * vx + vy * vy);
     if (speed > cap) {
       var k = cap / speed;

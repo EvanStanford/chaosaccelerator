@@ -1086,7 +1086,7 @@
       "uniform int u_displayMode;",
       "out vec4 fragColor;",
       "",
-      PhysicsGPU.libraryGLSL(precision, PhysicsEngine.speedCapFor(sceneToCompile), PhysicsEngine.frictionRate(sceneToCompile), frictionUniform),
+      PhysicsGPU.libraryGLSL(precision, PhysicsEngine.frictionRate(sceneToCompile), frictionUniform),
       "",
     ]);
 
@@ -1496,7 +1496,7 @@
       stateWorldCoordLines: stateWorldCoordLines,
       colorLibraryLines: colorLibraryLines,
       deltaTLines: deltaTLines,
-      libraryLines: [PhysicsGPU.libraryGLSL(precision, PhysicsEngine.speedCapFor(sceneToCompile), PhysicsEngine.frictionRate(sceneToCompile), frictionUniform)],
+      libraryLines: [PhysicsGPU.libraryGLSL(precision, PhysicsEngine.frictionRate(sceneToCompile), frictionUniform)],
       constantLines: [
         isRunTally ? "" : "const float OUTPUT_RANGE_MAX = " + PhysicsGPU.fnum(rangeMax) + ";",
         goalLines.join("\n"),
@@ -2158,7 +2158,7 @@
   }
 
   // ---- "Those radial lines aren't real" ----
-  // Both axes on one body's velocity, zoomed out past speedCapFor: the cap keeps
+  // Both axes on one body's velocity, zoomed out past MAX_SPEED: the cap keeps
   // direction and drops length, so the region is a function of angle alone, a fan.
   var VELOCITY_CAP_TIP_MAX_ZOOM = 0.1;
   // True when both axes are one body's `a` and `b` properties.
@@ -6786,9 +6786,8 @@
       var vx = body.vx || 0, vy = body.vy || 0;
       var speed = Math.sqrt(vx * vx + vy * vy);
       if (!(speed >= 1) || !isFinite(speed)) return;
-      // The engine clamps speed on the first step: draw what it will start at.
-      var cap = PhysicsEngine.speedCapFor(offsetScene);
-      var len = cap > 0 ? Math.min(speed, cap) : speed;
+      // No longer than the speed cap, past which the engine brakes it.
+      var len = Math.min(speed, PhysicsEngine.MAX_SPEED);
       var ux = vx / speed, uy = vy / speed;
       var tipX = body.x + ux * len, tipY = body.y + uy * len;
       var head = Math.min(9 * px, Math.max(5 * px, len * 0.25));

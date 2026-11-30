@@ -25,13 +25,23 @@
   }
 
   // Speed cap. Tunneling is handled by the swept tests; this only trims energy above it.
-  var MAX_SPEED = 2000;
   // A close perihelion pass legitimately reaches ~2000px/s; clamping it drops the orbit.
-  var MUTUAL_GRAVITY_MAX_SPEED = 5000;
+  var MAX_SPEED = 5000;
 
-  // Must agree with the GLSL copies in physics-gpu.js and physics-gpu-df.js.
-  function speedCapFor(scene) {
-    return scene.mutualGravity ? MUTUAL_GRAVITY_MAX_SPEED : MAX_SPEED;
+  // The cap is soft: speed e past the knee decays as de/dt = -SOFT_CAP_RATE e^3 / w^2, w the knee to the cap.
+  // Null for an uncapped leg (maxSpeed Infinity). Must agree with the GLSL copies in physics-gpu.js and physics-gpu-df.js.
+  var SOFT_CAP_KNEE = 0.8, SOFT_CAP_RATE = 10;
+  function softSpeedCap(maxSpeed) {
+    if (!isFinite(maxSpeed)) return null;
+    var knee = SOFT_CAP_KNEE * maxSpeed, w = maxSpeed - knee;
+    return { knee: knee, k2: 2 * SOFT_CAP_RATE / (w * w) };
+  }
+  // The soft cap's scale for a leg of length dt from velocity (vx, vy): the excess decay solved over the leg.
+  function softCapScale(vx, vy, dt, maxSpeed) {
+    var soft = softSpeedCap(maxSpeed), speedSq = vx * vx + vy * vy;
+    if (!soft || !(dt > 0) || speedSq <= soft.knee * soft.knee) return 1;
+    var speed = Math.sqrt(speedSq), e = speed - soft.knee;
+    return (soft.knee + e / Math.sqrt(1 + soft.k2 * e * e * dt)) / speed;
   }
   // Downward pull when Mutual Gravity is off. Fixed; contacts are perfectly elastic.
   var GRAVITY = 800;
@@ -80,6 +90,7 @@
   }
   // Must agree with the GLSL copies in physics-gpu.js and physics-gpu-df.js.
   function advanceVelocity(vx, vy, dt, ax, ay, maxSpeed, friction) {
+    var scale = softCapScale(vx, vy, dt, maxSpeed);
     if (friction > 0) {
       var x = friction * dt, phi = x !== 0 ? -Math.expm1(-x) / x : 1, decay = 1 - x * phi;
       vx = vx * decay + ax * dt * phi;
@@ -88,12 +99,7 @@
       vx += ax * dt;
       vy += ay * dt;
     }
-    var speedSq = vx * vx + vy * vy;
-    if (speedSq > maxSpeed * maxSpeed) {
-      var scale = maxSpeed / Math.sqrt(speedSq);
-      vx *= scale; vy *= scale;
-    }
-    return { x: vx, y: vy };
+    return scale === 1 ? { x: vx, y: vy } : { x: vx * scale, y: vy * scale };
   }
 
   // ---- Mutual Gravity: every body attracts every other by inverse square. Gravitational mass
@@ -330,7 +336,8 @@
     for (i = 0; i < n; i++) {
       if (!subs[i]) continue;
       a[i] = { x: acc[i].x, y: acc[i].y };
-      v[i] = advanceVelocity(u[i].x, u[i].y, dt / 2, a[i].x, a[i].y, maxSpeed, friction);
+      // The half steps to and from the stored velocity skip the cap; the substeps take it.
+      v[i] = advanceVelocity(u[i].x, u[i].y, dt / 2, a[i].x, a[i].y, Infinity, friction);
     }
     for (s = 0; s < 3 * k; s++) {
       var h = dt / k * SUBSTEP_LEGS[s % 3];
@@ -345,13 +352,14 @@
       for (i = 0; i < n; i++) if (subs[i]) a[i] = substepPull(scene, i, poses, apart, springPart);
       for (i = 0; i < n; i++) if (subs[i]) v[i] = advanceVelocity(v[i].x, v[i].y, h / 2, a[i].x, a[i].y, maxSpeed, friction);
     }
-    // dt * phi: what a unit acceleration adds over the step.
+    // dt * phi: what a unit acceleration adds over the step, times the soft cap's scale on this body's leg.
     var unit = advanceVelocity(0, 0, dt, 1, 0, Infinity, friction).x;
     for (i = 0; i < n; i++) {
       if (!subs[i]) continue;
-      var end = advanceVelocity(v[i].x, v[i].y, -dt / 2, a[i].x, a[i].y, maxSpeed, friction);
-      acc[i].x += (end.x - vFull[i].x) / unit;
-      acc[i].y += (end.y - vFull[i].y) / unit;
+      var end = advanceVelocity(v[i].x, v[i].y, -dt / 2, a[i].x, a[i].y, Infinity, friction);
+      var unitI = unit * softCapScale(u[i].x, u[i].y, dt, maxSpeed);
+      acc[i].x += (end.x - vFull[i].x) / unitI;
+      acc[i].y += (end.y - vFull[i].y) / unitI;
       vFull[i] = { x: (poses[i].x - bodies[i].x) / dt, y: (poses[i].y - bodies[i].y) / dt };
     }
   }
@@ -1885,7 +1893,7 @@
     var i, j;
 
     // Fixed for the whole step; both legs and the detection sweep must agree on them.
-    var maxSpeed = speedCapFor(scene), friction = frictionRate(scene);
+    var maxSpeed = MAX_SPEED, friction = frictionRate(scene);
     var acc = computeAccelerations(scene);
     // Springs add angular acceleration (alpha) and the swing tally; all zeros without springs.
     var alpha = new Array(bodies.length).fill(0), swing = new Array(bodies.length).fill(0);
@@ -2453,7 +2461,6 @@
     outputColorEnds: outputColorEnds,
     outputColorFade: outputColorFade,
     MAX_SPEED: MAX_SPEED,
-    MUTUAL_GRAVITY_MAX_SPEED: MUTUAL_GRAVITY_MAX_SPEED,
-    speedCapFor: speedCapFor,
+    softSpeedCap: softSpeedCap,
   };
 })(window);

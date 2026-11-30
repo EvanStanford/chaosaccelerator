@@ -42,11 +42,19 @@
   function advanceVelocityGLSL(friction) {
     return [
       friction > 0 ? frictionPhiGLSL() : "",
-      "vec2 advanceVelocity(vec2 v, float dt, vec2 accel) {",
-      friction > 0 ? "  float x = FRICTION * dt, phi = frictionPhi(x);\n  v = v * (1.0 - x * phi) + accel * (dt * phi);" : "  v += accel * dt;",
+      // PhysicsEngine.softCapScale.
+      "float softCapScale(vec2 v, float dt) {",
       "  float sq = dot(v, v);",
-      "  if (sq > MAX_SPEED * MAX_SPEED) v *= MAX_SPEED / sqrt(sq);",
-      "  return v;",
+      "  if (dt <= 0.0 || sq <= SOFT_KNEE * SOFT_KNEE) return 1.0;",
+      "  float speed = sqrt(sq), e = speed - SOFT_KNEE;",
+      "  return (SOFT_KNEE + e * inversesqrt(1.0 + SOFT_K2 * e * e * dt)) / speed;",
+      "}",
+      "vec2 advanceVelocityRaw(vec2 v, float dt, vec2 accel) {",
+      friction > 0 ? "  float x = FRICTION * dt, phi = frictionPhi(x);\n  return v * (1.0 - x * phi) + accel * (dt * phi);" : "  return v + accel * dt;",
+      "}",
+      "vec2 advanceVelocity(vec2 v, float dt, vec2 accel) {",
+      "  float m = softCapScale(v, dt);",
+      "  return advanceVelocityRaw(v, dt, accel) * m;",
       "}",
       // PhysicsEngine.segmentField: the pull per unit mass at p from a segment (center c, axis e, half length h, G*mass/length k).
       "vec2 segmentField(vec2 p, vec2 c, vec2 e, float h, float k, float eps) {",
@@ -1022,13 +1030,13 @@
     "void main() { gl_Position = vec4(a_position, 0.0, 1.0); }",
   ].join("\n");
 
-  // Per-scene constants the library reads (PhysicsEngine.speedCapFor, frictionRate); must precede it.
-  function sceneDecls(precision, maxSpeed, friction, frictionUniform) {
-    var cap = maxSpeed === undefined ? global.PhysicsEngine.MAX_SPEED : maxSpeed;
-    var lines = ["const float MAX_SPEED = " + fnum(cap) + ";"];
+  // Constants the library reads (PhysicsEngine.softSpeedCap, frictionRate); must precede it.
+  function sceneDecls(precision, friction, frictionUniform) {
+    var soft = global.PhysicsEngine.softSpeedCap(global.PhysicsEngine.MAX_SPEED);
+    var lines = ["const float SOFT_KNEE = " + fnum(soft.knee) + ";", "const float SOFT_K2 = " + fnum(soft.k2) + ";"];
     if (friction > 0) lines.push(frictionUniform ? "uniform float FRICTION;" : "const float FRICTION = " + fnum(friction) + ";");
     if (global.PhysicsDF.isExtended(precision)) {
-      lines.push("const MF DF_MAX_SPEED = " + global.PhysicsDF.num(cap) + ";");
+      lines.push("const MF DF_SOFT_KNEE = " + global.PhysicsDF.num(soft.knee) + ";", "const MF DF_SOFT_K2 = " + global.PhysicsDF.num(soft.k2) + ";");
       if (friction > 0) lines.push(global.PhysicsGPUDF.frictionDecls(friction, frictionUniform));
     }
     return lines.join("\n") + "\n";
@@ -1040,14 +1048,14 @@
   // The full preamble a shader needs before generated code, in the right order.
   // Whole libraries: pruneUnusedGLSL drops what the finished program never names.
   // frictionUniform declares the friction names as uniforms (values from frictionUniforms).
-  function libraryGLSL(precision, maxSpeed, friction, frictionUniform) {
+  function libraryGLSL(precision, friction, frictionUniform) {
     if (frictionUniform) friction = MAX_FRICTION_RATE;
-    if (!global.PhysicsDF.isExtended(precision)) return sceneDecls(precision, maxSpeed, friction, frictionUniform) + glslLibrary(friction);
+    if (!global.PhysicsDF.isExtended(precision)) return sceneDecls(precision, friction, frictionUniform) + glslLibrary(friction);
     // Everything multi-float from here on is at this precision (PhysicsDF.usePrecision).
     global.PhysicsDF.usePrecision(precision);
     // Order matters: df arithmetic, then the f32 library (a df grid still reads its DT), then df physics.
     return [global.PhysicsDF.UNIFORM_DECL, "", global.PhysicsDF.GLSL_LIBRARY, "",
-      sceneDecls(precision, maxSpeed, friction, frictionUniform), glslLibrary(friction), "", global.PhysicsGPUDF.libraryGLSL(friction)].join("\n");
+      sceneDecls(precision, friction, frictionUniform), glslLibrary(friction), "", global.PhysicsGPUDF.libraryGLSL(friction)].join("\n");
   }
 
   // { name: [floats] } for libraryGLSL's uniform mode at a friction fraction.
@@ -1240,7 +1248,7 @@
       spinOk: function (w) { return "!dfGreater(dfMul(dfAbs(" + w + "), DF_DT), DF_ONE)"; },
       negVec: function (v) { return "dv2Neg(" + v + ")"; },
       zeroVec: "dv2Zero()",
-      advanceVelocity: "dfAdvanceVelocity", noContact: "dfNoContact()",
+      advanceVelocity: "dfAdvanceVelocity", advanceVelocityRaw: "dfAdvanceVelocityRaw", softCapScale: "dfSoftCapScale", noContact: "dfNoContact()",
       contactType: "DContact", contactPairType: "DContactPair",
       collideCircleCircle: "dfCollideCircleCircle", collideLineCircle: "dfCollideLineCircle",
       collideLineLine: "dfCollideLineLine",
@@ -1264,7 +1272,7 @@
       spinOk: function (w) { return "abs(" + w + ") * DT <= " + fnum(global.PhysicsEngine.HINGE_SHAKE_SPIN_LIMIT); },
       negVec: function (v) { return "-" + v; },
       zeroVec: "vec2(0.0)",
-      advanceVelocity: "advanceVelocity", noContact: "noContact()",
+      advanceVelocity: "advanceVelocity", advanceVelocityRaw: "advanceVelocityRaw", softCapScale: "softCapScale", noContact: "noContact()",
       contactType: "Contact", contactPairType: "ContactPair",
       collideCircleCircle: "collideCircleCircle", collideLineCircle: "collideLineCircle",
       collideLineLine: "collideLineLine",
@@ -1863,7 +1871,7 @@
         lines.push("    " + E.vecType + " ssP" + sb0 + " = " + E.vec(B(sb0) + ".x", B(sb0) + ".y") + ";");
         if (!ssSubs[sb0]) continue;
         lines.push("    " + E.vecType + " ssA" + sb0 + " = " + accelFor(sb0) + ";");
-        lines.push("    " + E.vecType + " ssV" + sb0 + " = " + E.advanceVelocity + "(u" + sb0 + ", " + E.halfDT + ", ssA" + sb0 + ");");
+        lines.push("    " + E.vecType + " ssV" + sb0 + " = " + E.advanceVelocityRaw + "(u" + sb0 + ", " + E.halfDT + ", ssA" + sb0 + ");");
       }
       var legC = 1 / (2 - Math.cbrt(2));
       lines.push("    for (int s = 0; s < " + 3 * ssMax + "; s++) {");
@@ -1892,15 +1900,15 @@
       }
       lines.push("      }");
       lines.push("    }");
-      // dt * phi: what a unit acceleration adds over the step.
-      lines.push("    " + E.scalarType + " ssUnit = " + E.advanceVelocity + "(" + E.zeroVec + ", " + E.DT + ", " + E.vec(df ? "DF_ONE" : "1.0", E.zero) + ").x;");
+      // dt * phi: what a unit acceleration adds over the step, times the soft cap's scale on each body's leg.
+      lines.push("    " + E.scalarType + " ssUnit = " + E.advanceVelocityRaw + "(" + E.zeroVec + ", " + E.DT + ", " + E.vec(df ? "DF_ONE" : "1.0", E.zero) + ").x;");
       for (var sb4 = 0; sb4 < n; sb4++) {
         if (!ssSubs[sb4]) continue;
         var a4 = accelFor(sb4), pos4 = E.vec(B(sb4) + ".x", B(sb4) + ".y");
-        lines.push("    " + E.vecType + " ssEnd" + sb4 + " = " + E.advanceVelocity + "(ssV" + sb4 + ", " + (df ? "dfNeg(DF_HALF_DT)" : "-0.5 * DT") + ", ssA" + sb4 + ");");
+        lines.push("    " + E.vecType + " ssEnd" + sb4 + " = " + E.advanceVelocityRaw + "(ssV" + sb4 + ", " + (df ? "dfNeg(DF_HALF_DT)" : "-0.5 * DT") + ", ssA" + sb4 + ");");
         lines.push(df
-          ? "    " + a4 + " = dv2Add(" + a4 + ", dv2Scale(dv2Sub(ssEnd" + sb4 + ", vFull" + sb4 + "), dfDiv(DF_ONE, ssUnit)));"
-          : "    " + a4 + " += (ssEnd" + sb4 + " - vFull" + sb4 + ") / ssUnit;");
+          ? "    " + a4 + " = dv2Add(" + a4 + ", dv2Scale(dv2Sub(ssEnd" + sb4 + ", vFull" + sb4 + "), dfDiv(DF_ONE, dfMul(ssUnit, dfSoftCapScale(u" + sb4 + ", DF_DT)))));"
+          : "    " + a4 + " += (ssEnd" + sb4 + " - vFull" + sb4 + ") / (ssUnit * softCapScale(u" + sb4 + ", DT));");
         lines.push(df
           ? "    vFull" + sb4 + " = dv2(dfDiv(dfSub(ssP" + sb4 + ".x, " + B(sb4) + ".x), DF_DT), dfDiv(dfSub(ssP" + sb4 + ".y, " + B(sb4) + ".y), DF_DT));"
           : "    vFull" + sb4 + " = (ssP" + sb4 + " - " + pos4 + ") / DT;");
@@ -2968,7 +2976,7 @@
     lines.push("precision highp float;");
     lines.push(generateTrajectoryHeaderGLSL(chunk));
     lines.push("");
-    lines.push(libraryGLSL(precision, global.PhysicsEngine.speedCapFor(scene), global.PhysicsEngine.frictionRate(scene), frictionUniform));
+    lines.push(libraryGLSL(precision, global.PhysicsEngine.frictionRate(scene), frictionUniform));
     lines.push("");
     // Nothing here depends on maxSteps, so different run lengths reuse the program.
     var springs = springLinksFor(scene, df ? dfnum : fnum);

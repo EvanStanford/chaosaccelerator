@@ -82,10 +82,16 @@
   }
   function advanceVelocityGLSL(friction) {
     var lines = [
-    "DVec2 dfCapSpeed(DVec2 v) {",
+    // PhysicsEngine.softCapScale, taken from the leg's starting velocity, and applying it.
+    "MF dfSoftCapScale(DVec2 v, MF dt) {",
     "  MF sq = dv2LengthSq(v);",
-    "  if (dfGreater(sq, dfSqr(DF_MAX_SPEED))) v = dv2Scale(v, dfDiv(DF_MAX_SPEED, dfSqrt(sq)));",
-    "  return v;",
+    "  if (!dfGreater(dt, DF_ZERO) || !dfGreater(sq, dfSqr(DF_SOFT_KNEE))) return DF_ONE;",
+    "  MF speed = dfSqrt(sq), e = dfSub(speed, DF_SOFT_KNEE);",
+    "  return dfDiv(dfAdd(DF_SOFT_KNEE, dfDiv(e, dfSqrt(dfAdd(DF_ONE, dfMul(DF_SOFT_K2, dfMul(dfSqr(e), dt)))))), speed);",
+    "}",
+    "DVec2 dfSoftCap(DVec2 v, MF m) {",
+    "  if (all(equal(m, DF_ONE))) return v;",
+    "  return dv2Scale(v, m);",
     "}"];
     if (friction > 0) {
       var lits = phiLiterals(friction, PhysicsDF.currentWords());
@@ -101,35 +107,40 @@
       "  decay = dfSub(DF_ONE, dfMul(x, phi));",
       "}",
       // accel is the body's whole acceleration: a spring sum, or under Mutual Gravity the df force sum.
-      "DVec2 dfAdvanceVelocity(DVec2 v, MF dt, DVec2 accel) {",
+      "DVec2 dfAdvanceVelocityRaw(DVec2 v, MF dt, DVec2 accel) {",
       "  MF decay, phi;",
       "  dfFrictionLeg(dt, decay, phi);",
       "  MF s = dfMul(dt, phi);",
       "  v.x = dfAdd(dfMul(v.x, decay), dfMul(accel.x, s));",
       "  v.y = dfAdd(dfMul(v.y, decay), dfMul(accel.y, s));",
-      "  return dfCapSpeed(v);",
+      "  return v;",
       "}",
       // Plain gravity: its x component is zero, and a df multiply-add of zero is real work.
       "DVec2 dfAdvanceVelocityGravity(DVec2 v, MF dt) {",
-      "  MF decay, phi;",
+      "  MF decay, phi, m = dfSoftCapScale(v, dt);",
       "  dfFrictionLeg(dt, decay, phi);",
       "  v.x = dfMul(v.x, decay);",
       "  v.y = dfAdd(dfMul(v.y, decay), dfMul(DF_GRAVITY, dfMul(dt, phi)));",
-      "  return dfCapSpeed(v);",
+      "  return dfSoftCap(v, m);",
       "}");
     } else {
       lines.push(
-      "DVec2 dfAdvanceVelocity(DVec2 v, MF dt, DVec2 accel) {",
+      "DVec2 dfAdvanceVelocityRaw(DVec2 v, MF dt, DVec2 accel) {",
       "  v.x = dfAdd(v.x, dfMul(accel.x, dt));",
       "  v.y = dfAdd(v.y, dfMul(accel.y, dt));",
-      "  return dfCapSpeed(v);",
+      "  return v;",
       "}",
       "DVec2 dfAdvanceVelocityGravity(DVec2 v, MF dt) {",
+      "  MF m = dfSoftCapScale(v, dt);",
       "  v.y = dfAdd(v.y, dfMul(DF_GRAVITY, dt));",
-      "  return dfCapSpeed(v);",
+      "  return dfSoftCap(v, m);",
       "}");
     }
     lines.push(
+    "DVec2 dfAdvanceVelocity(DVec2 v, MF dt, DVec2 accel) {",
+    "  MF m = dfSoftCapScale(v, dt);",
+    "  return dfSoftCap(dfAdvanceVelocityRaw(v, dt, accel), m);",
+    "}",
     // PhysicsEngine.segmentField.
     "DVec2 dfSegmentField(DVec2 p, DVec2 c, DVec2 e, MF h, MF k, MF eps) {",
     "  DVec2 r = dv2Sub(p, c);",
