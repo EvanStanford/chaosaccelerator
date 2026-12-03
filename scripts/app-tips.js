@@ -21,6 +21,7 @@
     "velocity-speed-cap": { text: "Radial lines are an artifact of the maximum speed cap.", ok: "Got it" },
     "zoom-in": { text: "Try zooming in on interesting sections of the map", ok: "Got it" },
     "color-zoom": { text: "Try Color Zoom to highlight subtle color differences", ok: "OK" },
+    "adaptive-substeps": { text: "Consider enabling Adaptive Substeps for more accurate simulation during close encounters at the cost of extra latency", ok: "OK" },
     "advanced-mode": { text: "Try advanced mode for more options", ok: "OK", wait: 15000 },
   };
   // Time each tip was answered, by id. Also holds "all" (every tip off) and facts like "played".

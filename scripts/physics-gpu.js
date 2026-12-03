@@ -1102,7 +1102,7 @@
   }
 
   // ---- Springs, as the generators see them ----
-  // One { aIsWorld, a, b, localA, localB, stiffness, restLength } per spring, anchors
+  // One { aIsWorld, a, b, localA, localB, stiffness, restLength, hooke } per spring, anchors
   // already GLSL text in the pass's precision (they can be per-pixel). An anchor
   // with `zero: true` is dead center: no rotation, torque or parameter needed.
   function springEndNeedsParam(sp, end) {
@@ -1117,7 +1117,7 @@
       return {
         aIsWorld: s.bodyA === null, a: s.bodyA, b: s.bodyB,
         localA: anchor(s.localAnchorA, s.bodyA !== null), localB: anchor(s.localAnchorB, true),
-        stiffness: s.stiffness, restLength: s.restLength,
+        stiffness: s.stiffness, restLength: s.restLength, hooke: !!scene.hookeSprings,
       };
     });
   }
@@ -1312,7 +1312,7 @@
     var warpBody = flags && typeof flags.warpBody === "number" ? flags.warpBody : -1;
     var warpBits = !!(flags && flags.warpBits);
     var warpFrom = warpBody >= 0 && !!(flags && flags.warpFrom);
-    var adaptiveSubsteps = !!(flags && flags.adaptiveSubsteps) && !!mutualGravity;
+    var adaptiveSubsteps = !!(flags && flags.adaptiveSubsteps) && (!!mutualGravity || springList.length > 0);
     if (contactBody >= 0) lines.push("bool g_contact" + contactBody + " = false;");
     // Raised only while a draw is timed, so the timing sees the dearest step.
     if (adaptiveSubsteps) lines.push("uniform int u_substepFloor;");
@@ -1664,8 +1664,34 @@
     // ---- Springs ----
     // Port of PhysicsEngine.addSpringAccelerations. sprAlphaN exists only for a body
     // a spring can turn. The stiffness limit uses the (possibly per-pixel) masses.
+    // sprQ in F = sprK * sprQ * sprD from sprR2 and sprR, for a spring with a rest length.
+    function springQLines(sp, ind) {
+      var core = PE.SPRING_CORE * sp.restLength;
+      if (df && sp.hooke) return [ind + "MF sprQ = dfIsZero(sprR2) ? DF_ZERO : dfSub(DF_ONE, dfDiv(" + slit(sp.restLength) + ", sprR));"];
+      if (df) {
+        return [
+          ind + "MF sprQ;",
+          // Compared in df: a float32 comparison would quantize the boundary.
+          ind + "if (!dfLess(sprR2, " + slit(core * core) + ")) {",
+          ind + "  sprQ = dfSub(DF_ONE, dfDiv(" + slit(sp.restLength) + ", sprR));",
+          ind + "} else {",
+          ind + "  MF sprU = dfDiv(sprR2, " + slit(core * core) + ");",
+          ind + "  sprQ = dfSub(DF_ONE, dfMul(" + slit(sp.restLength / core) + ", dfAdd(dfSub(" + slit(15 / 8) + ", dfMul(" + slit(5 / 4) + ", sprU)), dfMul(" + slit(3 / 8) + ", dfSqr(sprU)))));",
+          ind + "}",
+        ];
+      }
+      if (sp.hooke) return [ind + "float sprQ = sprR2 > 0.0 ? 1.0 - " + slit(sp.restLength) + " / sprR : 0.0;"];
+      return [
+        ind + "float sprU = sprR2 / " + slit(core * core) + ";",
+        ind + "float sprQ = (sprR2 >= " + slit(core * core) + ")",
+        ind + "  ? 1.0 - " + slit(sp.restLength) + " / sprR",
+        ind + "  : 1.0 - " + slit(sp.restLength / core) + " * (15.0 / 8.0 - 5.0 / 4.0 * sprU + 3.0 / 8.0 * sprU * sprU);",
+      ];
+    }
+    var slit = df ? global.PhysicsDF.num : fnum;
+    // Springs with a side that moves, kept for Adaptive Substeps: { s, sp, aMoves, bMoves, endA, endB }.
+    var ssSprings = [];
     if (springList.length) {
-      var slit = df ? global.PhysicsDF.num : fnum;
       for (var sb = 0; sb < n; sb++) {
         if (!sprung[sb]) continue;
         lines.push("  " + E.vecType + " sprAcc" + sb + " = " + E.zeroVec + ";");
@@ -1707,43 +1733,43 @@
               : "(BODY" + idx + "_INV_MASS + BODY" + idx + "_INV_INERTIA * dot(" + param + ", " + param + "))"),
           };
         }
+        // Adaptive Substeps reuse this step's stiffness and lever arms.
+        if (adaptiveSubsteps) {
+          lines.push("  " + E.scalarType + " ssSprK" + s + ";");
+          if (!sp.aIsWorld && !sp.localA.zero) lines.push("  " + E.vecType + " ssArmA" + s + ";");
+          if (!sp.localB.zero) lines.push("  " + E.vecType + " ssArmB" + s + ";");
+        }
+        function ssCopyLines() {
+          if (!adaptiveSubsteps) return;
+          lines.push("    ssSprK" + s + " = sprK;");
+          if (endA.arm) lines.push("    ssArmA" + s + " = " + endA.arm + ";");
+          if (endB.arm) lines.push("    ssArmB" + s + " = " + endB.arm + ";");
+        }
         lines.push("  {");
         var endA = end("A"), endB = end("B");
         var weights = [endA.weight, endB.weight].filter(Boolean);
+        ssSprings.push({ s: s, sp: sp, aMoves: aMoves, bMoves: bMoves, endA: endA, endB: endB });
         var stable = slit(PE.SPRING_STABILITY / (FIXED_DT * FIXED_DT));
-        // The law: PhysicsEngine.springForceFactor (Hooke outside a core, smooth polynomial inside).
+        // The law: PhysicsEngine.springForceFactor (Hooke outside a core, smooth polynomial inside, or plain Hooke).
         var limited = (aMoves && endA.arm) || (bMoves && endB.arm);
         var hasRest = sp.restLength !== 0;
-        var core = PE.SPRING_CORE * sp.restLength;
         if (df) {
           lines.push("    DVec2 sprD = dv2Sub(" + endB.point + ", " + endA.point + ");");
           lines.push("    MF sprK = dfMin(" + slit(sp.stiffness) + ", dfDiv(" + stable + ", " +
             (weights.length === 2 ? "dfAdd(" + weights[0] + ", " + weights[1] + ")" : weights[0]) + "));");
           if (hasRest || limited) lines.push("    MF sprR2 = dv2LengthSq(sprD);", "    MF sprR = dfSqrt(sprR2);");
-          if (hasRest) {
-            lines.push("    MF sprQ;");
-            // Compared in df: a float32 comparison would quantize the boundary.
-            lines.push("    if (!dfLess(sprR2, " + slit(core * core) + ")) {");
-            lines.push("      sprQ = dfSub(DF_ONE, dfDiv(" + slit(sp.restLength) + ", sprR));");
-            lines.push("    } else {");
-            lines.push("      MF sprU = dfDiv(sprR2, " + slit(core * core) + ");");
-            lines.push("      sprQ = dfSub(DF_ONE, dfMul(" + slit(sp.restLength / core) + ", dfAdd(dfSub(" + slit(15 / 8) + ", dfMul(" + slit(5 / 4) + ", sprU)), dfMul(" + slit(3 / 8) + ", dfSqr(sprU)))));");
-            lines.push("    }");
-          }
+          if (hasRest) springQLines(sp, "    ").forEach(function (l) { lines.push(l); });
           lines.push("    MF sprF = " + (hasRest ? "dfMul(sprK, sprQ)" : "sprK") + ";");
+          ssCopyLines();
           lines.push("    DVec2 sprFv = dv2Scale(sprD, sprF);");
           if (limited) lines.push("    MF sprTension = dfMul(dfAbs(sprF), sprR);");
         } else {
           lines.push("    vec2 sprD = (" + endB.point + ") - (" + endA.point + ");");
           lines.push("    float sprK = min(" + slit(sp.stiffness) + ", " + stable + " / (" + weights.join(" + ") + "));");
           if (hasRest || limited) lines.push("    float sprR2 = dot(sprD, sprD);", "    float sprR = sqrt(sprR2);");
-          if (hasRest) {
-            lines.push("    float sprU = sprR2 / " + slit(core * core) + ";");
-            lines.push("    float sprQ = (sprR2 >= " + slit(core * core) + ")");
-            lines.push("      ? 1.0 - " + slit(sp.restLength) + " / sprR");
-            lines.push("      : 1.0 - " + slit(sp.restLength / core) + " * (15.0 / 8.0 - 5.0 / 4.0 * sprU + 3.0 / 8.0 * sprU * sprU);");
-          }
+          if (hasRest) springQLines(sp, "    ").forEach(function (l) { lines.push(l); });
           lines.push("    float sprF = " + (hasRest ? "sprK * sprQ" : "sprK") + ";");
+          ssCopyLines();
           lines.push("    vec2 sprFv = sprF * sprD;");
           if (limited) lines.push("    float sprTension = abs(sprF) * sprR;");
         }
@@ -1813,8 +1839,8 @@
     function bApart(a, b) { return "bApart" + Math.min(a, b) + "_" + Math.max(a, b); }
     // Assigns to `out` the pull on free body k standing at (px, py), the others at the poses `at` names.
     // outW, for a segment Mutual Gravity twists: its twist, the same way.
-    function bouncePullLines(k, px, py, out, at, outW) {
-      var res = ["    " + out + " = " + (sprung[k] ? "sprAcc" + k : E.zeroVec) + ";"];
+    function bouncePullLines(k, px, py, out, at, outW, base) {
+      var res = ["    " + out + " = " + (base || (sprung[k] ? "sprAcc" + k : E.zeroVec)) + ";"];
       if (outW) res.push("    " + outW + " = " + E.zero + ";");
       for (var j = 0; j < n; j++) {
         if (j === k) continue;
@@ -1843,17 +1869,39 @@
     }
 
     // ---- Adaptive Substeps: PhysicsEngine.adaptiveSubsteps, behind flags.adaptiveSubsteps ----
-    var substepApart = adaptiveSubsteps && collisionsOn;
+    var substepApart = adaptiveSubsteps && collisionsOn && !!mutualGravity;
     if (adaptiveSubsteps) {
       var PDF = global.PhysicsDF, cLit = df ? PDF.num : fnum, ssMax = PE.MAX_SUBSTEPS;
       var onHinge = {};
       hingeAnchors.forEach(function (hg) { if (!hg.aIsWorld) onHinge[hg.a] = true; onHinge[hg.b] = true; });
-      var ssSubs = consts.map(function (c, i) { return !c.isAnchored && !onHinge[i]; });
+      var ssSubs = consts.map(function (c, i) { return !c.isAnchored && !onHinge[i] && (!!mutualGravity || !!sprung[i]); });
       if (substepApart) apartLines(bApart).forEach(function (l) { lines.push(l); });
       // The count, in float32 either way: PhysicsEngine.adaptiveSubstepCount.
       var f = function (x) { return df ? "dfToFloat(" + x + ")" : x; };
       lines.push("  float ssRate = 0.0;");
-      eachGravityPair(function (pa, pb) {
+      function ssVel(i) { return i === null || consts[i].isAnchored ? "vec2(0.0)" : "vec2(" + f(B(i) + ".vx") + ", " + f(B(i) + ".vy") + ")"; }
+      // A spring end at the step's start (pos null) or at a substep's poses.
+      function ssEnd(sp, e, which, pos) {
+        var idx = which === "A" ? sp.a : sp.b;
+        if (which === "A" && sp.aIsWorld) return "SPRING" + e.s + "_A";
+        var at = pos && !consts[idx].isAnchored ? pos + idx : E.vec(B(idx) + ".x", B(idx) + ".y");
+        return (which === "A" ? e.endA : e.endB).arm ? E.vadd(at, "ssArm" + which + e.s) : at;
+      }
+      // PhysicsEngine.springSubstepRate.
+      ssSprings.forEach(function (e) {
+        var sp = e.sp, L0 = sp.restLength, w = [e.endA.weight, e.endB.weight].filter(Boolean).map(f).join(" + ");
+        var k = f("ssSprK" + e.s);
+        if (L0 === 0) { lines.push("  ssRate = max(ssRate, sqrt(" + k + " * (" + w + ")));"); return; }
+        var c = PE.SPRING_CORE * L0;
+        lines.push(df
+          ? "  { DVec2 ssDd = dv2Sub(" + ssEnd(sp, e, "B", null) + ", " + ssEnd(sp, e, "A", null) + "); vec2 d = vec2(dfToFloat(ssDd.x), dfToFloat(ssDd.y));"
+          : "  { vec2 d = (" + ssEnd(sp, e, "B", null) + ") - (" + ssEnd(sp, e, "A", null) + ");");
+        lines.push("    float r = length(d), s = max(r, " + fnum((sp.hooke ? PE.SPRING_SUBSTEP_FLOOR : PE.SPRING_CORE) * L0) + ");");
+        lines.push(sp.hooke ? "    float q = 1.0 - " + fnum(L0) + " / s;"
+          : "    float u = r * r / " + fnum(c * c) + ", q = r >= " + fnum(c) + " ? 1.0 - " + fnum(L0) + " / r : 1.0 - " + fnum(L0 / c) + " * (15.0 / 8.0 - 5.0 / 4.0 * u + 3.0 / 8.0 * u * u);");
+        lines.push("    ssRate = max(ssRate, length(" + ssVel(sp.aIsWorld ? null : sp.a) + " - " + ssVel(sp.b) + ") / s + sqrt(" + k + " * (" + w + ") * max(1.0, abs(q)))); }");
+      });
+      if (mutualGravity) eachGravityPair(function (pa, pb) {
         function vel(i) { return consts[i].isAnchored ? "vec2(0.0)" : "vec2(" + f(B(i) + ".vx") + ", " + f(B(i) + ".vy") + ")"; }
         function segHalf(i) { return isSeg(i) ? " - " + f(df ? "BODY" + i + "_HALF" : "fHalf" + i) : ""; }
         function reach(i) { return isSeg(i) ? fnum(halfThick(i)) : (df ? f("gravReach" + i) : reachExpr[i]); }
@@ -1864,6 +1912,21 @@
         lines.push("    ssRate = max(ssRate, (length(" + vel(pb) + " - " + vel(pa) + ") + sqrt(" + gm + " / s)) / s); }");
       });
       lines.push("  int ssK = max(int(min(ceil(ssRate * " + fnum(FIXED_DT * PE.SUBSTEP_RESOLUTION) + "), " + fnum(ssMax) + ")), u_substepFloor);");
+      // PhysicsEngine.nearContact: these bodies take this step plainly.
+      var ssNear = substepApart ? ssSubs.slice() : consts.map(function () { return false; });
+      if (substepApart) {
+        ssNear.forEach(function (on, i) { if (on) lines.push("  bool ssNear" + i + " = false;"); });
+        pairs.forEach(function (pair) {
+          var pa = pair[0], pb = pair[1];
+          if (!ssNear[pa] && !ssNear[pb]) return;
+          function bound(i) { return f(df ? "BODY" + i + "_HALF" : "fHalf" + i) + (isSeg(i) ? " + " + fnum(halfThick(i)) : ""); }
+          var d = df ? "vec2(dfToFloat(dfSub(" + B(pb) + ".x, " + B(pa) + ".x)), dfToFloat(dfSub(" + B(pb) + ".y, " + B(pa) + ".y)))"
+            : "vec2(" + B(pb) + ".x - " + B(pa) + ".x, " + B(pb) + ".y - " + B(pa) + ".y)";
+          var set = [pa, pb].filter(function (i) { return ssNear[i]; }).map(function (i) { return "ssNear" + i + " = true;"; }).join(" ");
+          lines.push("  if (length(" + d + ") - " + bound(pa) + " - " + bound(pb) + " < length(" + ssVel(pb) + " - " + ssVel(pa) + ") * " +
+            fnum(PE.SUBSTEP_CONTACT_WINDOW * FIXED_DT) + ") { " + set + " }");
+        });
+      }
       lines.push("  if (ssK > 1) {");
       lines.push("    " + E.scalarType + " ssH = " + (df ? "dfDiv(DF_DT, dfFromFloat(float(ssK)))" : "DT / float(ssK)") + ", ssT = " + E.zero + ";");
       for (var sb0 = 0; sb0 < n; sb0++) {
@@ -1886,13 +1949,50 @@
             : E.vec(B(sb1) + ".x", B(sb1) + ".y") + " + vFull" + sb1 + " * ssT") + ";");
           continue;
         }
-        lines.push("        ssV" + sb1 + " = " + E.advanceVelocity + "(ssV" + sb1 + ", ssHalf, ssA" + sb1 + ");");
-        lines.push("        ssP" + sb1 + " = " + (df ? "dv2Add(ssP" + sb1 + ", dv2Scale(ssV" + sb1 + ", ssLeg))" : "ssP" + sb1 + " + ssV" + sb1 + " * ssLeg") + ";");
+        var kickDrift = [
+          "ssV" + sb1 + " = " + E.advanceVelocity + "(ssV" + sb1 + ", ssHalf, ssA" + sb1 + ");",
+          "ssP" + sb1 + " = " + (df ? "dv2Add(ssP" + sb1 + ", dv2Scale(ssV" + sb1 + ", ssLeg))" : "ssP" + sb1 + " + ssV" + sb1 + " * ssLeg") + ";",
+        ];
+        if (ssNear[sb1]) {
+          lines.push("        if (ssNear" + sb1 + ") ssP" + sb1 + " = " + (df ? "dv2Add(" + E.vec(B(sb1) + ".x", B(sb1) + ".y") + ", dv2Scale(vFull" + sb1 + ", ssT))"
+            : E.vec(B(sb1) + ".x", B(sb1) + ".y") + " + vFull" + sb1 + " * ssT") + ";");
+          lines.push("        else { " + kickDrift.join(" ") + " }");
+        } else {
+          kickDrift.forEach(function (l) { lines.push("        " + l); });
+        }
       }
+      // PhysicsEngine.substepBasePull: the springs at the substep's poses, plus uniform gravity outside Planet Mode.
+      for (var sb5 = 0; sb5 < n; sb5++) {
+        if (ssSubs[sb5]) lines.push("        " + E.vecType + " ssBase" + sb5 + " = " + (mutualGravity ? E.zeroVec : gravityAccelFor(sb5)) + ";");
+      }
+      ssSprings.forEach(function (e) {
+        var sp = e.sp, toA = e.aMoves && ssSubs[sp.a], toB = e.bMoves && ssSubs[sp.b];
+        if (!toA && !toB) return;
+        var hasRest = sp.restLength !== 0;
+        lines.push("        {");
+        if (df) {
+          lines.push("          DVec2 sprD = dv2Sub(" + ssEnd(sp, e, "B", "ssP") + ", " + ssEnd(sp, e, "A", "ssP") + ");");
+          if (hasRest) lines.push("          MF sprR2 = dv2LengthSq(sprD);", "          MF sprR = dfSqrt(sprR2);");
+        } else {
+          lines.push("          vec2 sprD = (" + ssEnd(sp, e, "B", "ssP") + ") - (" + ssEnd(sp, e, "A", "ssP") + ");");
+          if (hasRest) lines.push("          float sprR2 = dot(sprD, sprD);", "          float sprR = sqrt(sprR2);");
+        }
+        if (hasRest) springQLines(sp, "          ").forEach(function (l) { lines.push(l); });
+        var fv = hasRest ? E.mul("ssSprK" + e.s, "sprQ") : "ssSprK" + e.s;
+        lines.push("          " + E.vecType + " sprFv = " + (df ? "dv2Scale(sprD, " + fv + ")" : "(" + fv + ") * sprD") + ";");
+        [[sp.a, toA, true], [sp.b, toB, false]].forEach(function (side) {
+          if (!side[1]) return;
+          var base = "ssBase" + side[0], scaled = df ? "dv2Scale(sprFv, BODY" + side[0] + "_INV_MASS)" : "sprFv * BODY" + side[0] + "_INV_MASS";
+          lines.push(df ? "          " + base + " = " + (side[2] ? "dv2Add(" : "dv2Sub(") + base + ", " + scaled + ");"
+            : "          " + base + " " + (side[2] ? "+" : "-") + "= " + scaled + ";");
+        });
+        lines.push("        }");
+      });
       for (var sb2 = 0; sb2 < n; sb2++) {
         if (!ssSubs[sb2]) continue;
         var px = "ssP" + sb2 + ".x", py = "ssP" + sb2 + ".y", out = "ssA" + sb2;
-        var pullLines = substepApart ? bouncePullLines(sb2, px, py, out, "ssP", null) : substepPullLines(sb2, px, py, out);
+        if (!mutualGravity) { lines.push("        " + out + " = ssBase" + sb2 + ";"); continue; }
+        var pullLines = substepApart ? bouncePullLines(sb2, px, py, out, "ssP", null, "ssBase" + sb2) : substepPullLines(sb2, px, py, out);
         pullLines.forEach(function (l) { lines.push("    " + l); });
       }
       for (var sb3 = 0; sb3 < n; sb3++) {
@@ -1905,6 +2005,7 @@
       for (var sb4 = 0; sb4 < n; sb4++) {
         if (!ssSubs[sb4]) continue;
         var a4 = accelFor(sb4), pos4 = E.vec(B(sb4) + ".x", B(sb4) + ".y");
+        if (ssNear[sb4]) lines.push("    if (!ssNear" + sb4 + ") {");
         lines.push("    " + E.vecType + " ssEnd" + sb4 + " = " + E.advanceVelocityRaw + "(ssV" + sb4 + ", " + (df ? "dfNeg(DF_HALF_DT)" : "-0.5 * DT") + ", ssA" + sb4 + ");");
         lines.push(df
           ? "    " + a4 + " = dv2Add(" + a4 + ", dv2Scale(dv2Sub(ssEnd" + sb4 + ", vFull" + sb4 + "), dfDiv(DF_ONE, dfMul(ssUnit, dfSoftCapScale(u" + sb4 + ", DF_DT)))));"
@@ -1912,12 +2013,13 @@
         lines.push(df
           ? "    vFull" + sb4 + " = dv2(dfDiv(dfSub(ssP" + sb4 + ".x, " + B(sb4) + ".x), DF_DT), dfDiv(dfSub(ssP" + sb4 + ".y, " + B(sb4) + ".y), DF_DT));"
           : "    vFull" + sb4 + " = (ssP" + sb4 + " - " + pos4 + ") / DT;");
+        if (ssNear[sb4]) lines.push("    }");
       }
       lines.push("  }");
     }
     // The pull on free body k at (px, py) from the others at ssPN, collisions off: PhysicsEngine.substepPull.
     function substepPullLines(k, px, py, out) {
-      var res = ["    " + out + " = " + (sprung[k] ? "sprAcc" + k : E.zeroVec) + ";"];
+      var res = ["    " + out + " = ssBase" + k + ";"];
       for (var j = 0; j < n; j++) {
         if (j === k) continue;
         var pj = consts[j].isAnchored ? B(j) : "ssP" + j;

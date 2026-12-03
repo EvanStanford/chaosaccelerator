@@ -3444,6 +3444,78 @@
     }
   );
 
+  // Worst distance of each body from a 64x finer run after `steps`, the reference starting half a step on.
+  function substepError(scene, steps) {
+    var ref = JSON.parse(JSON.stringify(scene)), probe = JSON.parse(JSON.stringify(scene)), h = 1e-7;
+    ref.adaptiveSubsteps = false;
+    PhysicsEngine.step(probe, h);
+    ref.bodies.forEach(function (b, i) {
+      if (b.isAnchored) return;
+      b.vx += (probe.bodies[i].vx - b.vx) / h * (DT / 2 - DT / 128);
+      b.vy += (probe.bodies[i].vy - b.vy) / h * (DT / 2 - DT / 128);
+    });
+    var run = JSON.parse(JSON.stringify(scene));
+    for (var i = 0; i < steps; i++) {
+      PhysicsEngine.step(run, DT);
+      for (var k = 0; k < 64; k++) PhysicsEngine.step(ref, DT / 64);
+    }
+    return Math.max.apply(null, run.bodies.map(function (b, m) { return Math.hypot(b.x - ref.bodies[m].x, b.y - ref.bodies[m].y); }));
+  }
+
+  addTest(
+    "Adaptive Substeps: springs are substepped too, following a 64x finer step, the same in JS and on the GPU",
+    "a pass through a spring's zero length flips its push within the step, worst with smooth spring force off. The substep count follows each spring's closing speed and frequency, and the spring is evaluated at every substep's poses in physics-engine.js and both spellings of generateStepOnceGLSL",
+    function () {
+      function scene(dx, hooke, on) {
+        var s = buildPassThroughScene(dx); s.hookeSprings = hooke; s.adaptiveSubsteps = on; return s;
+      }
+      var hookeOn = 0, hookeOff = 0, smoothOn = 0, smoothOff = 0;
+      [-20, -10, 0, 10, 20].forEach(function (dx) {
+        hookeOn = Math.max(hookeOn, substepError(scene(dx, true, true), 120));
+        hookeOff = Math.max(hookeOff, substepError(scene(dx, true, false), 120));
+        smoothOn = Math.max(smoothOn, substepError(scene(dx, false, true), 120));
+        smoothOff = Math.max(smoothOff, substepError(scene(dx, false, false), 120));
+      });
+      var a = PhysicsEngine.createCircle(100, 300, 25, false), b = PhysicsEngine.createCircle(700, 320, 25, false);
+      a.vx = 50; b.vx = -50;
+      var uniform = { mutualGravity: false, collisionsEnabled: false, edgeMode: "infinite", hinges: [], bodies: [a, b], hookeSprings: true, adaptiveSubsteps: true,
+        springs: [{ bodyA: 0, bodyB: 1, localAnchorA: { x: 0, y: 0 }, localAnchorB: { x: 0, y: 0 }, stiffness: 60000, restLength: 300 }] };
+      var f32 = 0, df = 0;
+      [scene(0, true, true), scene(0, false, true), uniform].forEach(function (s) {
+        var cpu = PhysicsEngine.runTrajectory(s, 120, DT);
+        f32 = Math.max(f32, maxTrajectoryError(cpu, PhysicsGPU.runSceneOnGPU(s, 60, "f32"), 60));
+        df = Math.max(df, maxTrajectoryError(cpu, PhysicsGPU.runSceneOnGPU(s, 120, "df"), 120));
+      });
+      return {
+        pass: hookeOn < 3 && hookeOff > 5 * hookeOn && smoothOn < 0.05 && smoothOff > 0.3 && f32 < 0.05 && df < 1e-3,
+        detail: "after 120 steps, 5 starts 10px apart, worst off the finer step: smooth force off " + hookeOn.toFixed(2) + "px with substeps (" + hookeOff.toFixed(1) +
+          "px without), smooth on " + smoothOn.toFixed(3) + "px (" + smoothOff.toFixed(2) + "px without); GPU vs JS f32 " + f32.toExponential(1) + "px over 60 steps, df " + df.toExponential(1) + "px over 120",
+      };
+    }
+  );
+
+  addTest(
+    "Adaptive Substeps: Planet Mode bounces stay as accurate as without substeps",
+    "substeps follow a path with no contact on it, and the bounce's own timing only cancels its error when the approach and the rebound are stepped alike, so bodies within a few steps of touching take plain steps (PhysicsEngine.nearContact). Before that, a three-body bounce came out 3px off the finer step where plain steps were 0.1px off",
+    function () {
+      function scene(dx, dy, on) {
+        var a = PhysicsEngine.createCircle(300, 300, 40, false), b = PhysicsEngine.createCircle(700 + dx, 330 + dy, 30, false), c = PhysicsEngine.createCircle(500, 700, 25, false);
+        a.vx = 200; b.vx = -150;
+        return { mutualGravity: true, collisionsEnabled: true, edgeMode: "infinite", hinges: [], springs: [], bodies: [a, b, c], adaptiveSubsteps: on };
+      }
+      var on = [], off = [];
+      [-20, 0, 20].forEach(function (dx) {
+        [-20, 0, 20].forEach(function (dy) { on.push(substepError(scene(dx, dy, true), 120)); off.push(substepError(scene(dx, dy, false), 120)); });
+      });
+      function median(v) { return v.slice().sort(function (x, y) { return x - y; })[v.length >> 1]; }
+      return {
+        pass: median(on) < 0.5 && Math.max.apply(null, on) < 1.5,
+        detail: "9 starts, 120 steps: median " + median(on).toFixed(2) + "px off the finer step with substeps (" + median(off).toFixed(2) + "px without), worst " +
+          Math.max.apply(null, on).toFixed(2) + "px (" + Math.max.apply(null, off).toFixed(2) + "px without)",
+      };
+    }
+  );
+
   // A ball dropped onto an anchored planet of its own size, hitting at ~1500px/s into a ~19,600px/s^2 pull.
   function planetBounceScene(dy) {
     var b = PhysicsEngine.createCircle(734.3, -64 + dy, 45, false), p = PhysicsEngine.createCircle(690.2, 551.7, 45, true);
@@ -7244,6 +7316,33 @@
         pass: f32 < 0.05 && df < 0.002 && coarse.farSide && coarse.range < 0.25 && fine.range < coarse.range / 8,
         detail: "through two passes: float32 within " + f32.toExponential(1) + "px of JS over 60 steps, double-float within " + df.toExponential(1) + "px over 120; a lone ball swung through its spring's attachment point and out the far side=" +
           coarse.farSide + ", its energy ranging over " + (coarse.range * 100).toFixed(2) + "% at 1/60s and " + (fine.range * 100).toFixed(3) + "% at 1/960s (a potential that was not the force's integral would leave a step at the core's rim that no step size removes)",
+      };
+    }
+  );
+
+  addTest(
+    "With smooth spring force off, springs are plain Hooke to zero length, in JS, on the GPU and in links",
+    "scene.hookeSprings drops the smooth core from springForceFactor, springPotentialEnergy and both GLSL spellings, and travels in links as hook:t",
+    function () {
+      function hookeScene() { var s = buildPassThroughScene(0); s.hookeSprings = true; return s; }
+      var L0 = 406, r = 20, k = 56000;
+      var lawOk = PhysicsEngine.springForceFactor(r, L0, true) === 1 - L0 / r && PhysicsEngine.springForceFactor(0, L0, true) === 0 &&
+        PhysicsEngine.springForceFactor(r, L0) !== 1 - L0 / r;
+      var lone = { bodies: [PhysicsEngine.createCircle(200 + r, 300, 30, false)], hinges: [], hookeSprings: true,
+        springs: [{ bodyA: null, bodyB: 0, localAnchorA: { x: 200, y: 300 }, localAnchorB: { x: 0, y: 0 }, stiffness: k, restLength: L0 }] };
+      var energyGap = Math.abs(PhysicsEngine.springPotentialEnergy(lone, DT) / (0.5 * k * (r - L0) * (r - L0)) - 1);
+      var js = PhysicsEngine.runTrajectory(hookeScene(), 120, DT);
+      var f32 = worstTrajectoryGap(js, PhysicsGPU.runSceneOnGPU(hookeScene(), 60), 60, 2);
+      var df = worstTrajectoryGap(js, PhysicsGPU.runSceneOnGPU(hookeScene(), 120, "df"), 120, 2);
+      var apart = worstTrajectoryGap(js, PhysicsGPU.runSceneOnGPU(buildPassThroughScene(0), 120, "df"), 120, 2);
+      var link = ShareUrl.encodeScene(hookeScene()).join(","), plain = ShareUrl.encodeScene(buildPassThroughScene(0)).join(",");
+      var linkOk = link.indexOf("hook:t") !== -1 && plain.indexOf("hook") === -1 &&
+        ShareUrl.decode("#map/v:1.0," + link).scene.hookeSprings === true && !ShareUrl.decode("#map/v:1.0," + plain).scene.hookeSprings;
+      return {
+        pass: lawOk && energyGap < 1e-12 && f32 < 0.05 && df < 0.002 && apart > 10 && linkOk,
+        detail: "law is 1 - L0/r inside the core and 0 at zero length=" + lawOk + "; energy matches k(r-L0)^2/2 to " + energyGap.toExponential(1) +
+          "; float32 within " + f32.toExponential(1) + "px of JS over 60 steps, double-float within " + df.toExponential(1) + "px over 120; the smooth GPU run ends up " +
+          apart.toFixed(0) + "px away; link round trip=" + linkOk,
       };
     }
   );

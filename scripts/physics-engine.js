@@ -282,19 +282,42 @@
     return { x: ax, y: ay };
   }
 
-  // ---- Adaptive Substeps (scene.adaptiveSubsteps, Planet Mode only): a step's pull is taken in K substeps,
-  // K from the quickest pair, so a pass through or close by a planet is followed within the step. Each substep is
-  // Yoshida's fourth-order triple of kick-drift-kicks.
+  // ---- Adaptive Substeps (scene.adaptiveSubsteps, Planet Mode or springs): a step's pull is taken in K substeps,
+  // K from the quickest pair or spring, so a pass by a planet or through a spring's zero length is followed within
+  // the step. Each substep is Yoshida's fourth-order triple of kick-drift-kicks.
   var SUBSTEP_RESOLUTION = 32;
   var MAX_SUBSTEPS = 32;
   var YOSHIDA_C = 1 / (2 - Math.cbrt(2)), SUBSTEP_LEGS = [YOSHIDA_C, 1 - 2 * YOSHIDA_C, YOSHIDA_C];
-  function adaptiveSubstepsOn(scene) { return !!scene.adaptiveSubsteps && !!scene.mutualGravity; }
+  function adaptiveSubstepsOn(scene) { return !!scene.adaptiveSubsteps && (!!scene.mutualGravity || sceneSprings(scene).length > 0); }
+  // Plain Hooke's gap floor, as a share of the rest length.
+  var SPRING_SUBSTEP_FLOOR = 1 / 1024;
+  // In Planet Mode with collisions on, bodies this many steps' closing travel from touching take plain steps, before
+  // and after a bounce alike.
+  var SUBSTEP_CONTACT_WINDOW = 4;
+
+  // Bodies whose bounding circles are within SUBSTEP_CONTACT_WINDOW steps of closing on another's.
+  function nearContact(scene, dt) {
+    var bodies = scene.bodies, near = bodies.map(function () { return false; });
+    if (!collisionsEnabled(scene) || !scene.mutualGravity) return near;
+    function bound(b) { return isSegment(b) ? b.length / 2 + halfThickness(b) : b.radius; }
+    for (var i = 0; i < bodies.length; i++) {
+      for (var j = i + 1; j < bodies.length; j++) {
+        var a = bodies[i], b = bodies[j];
+        if ((a.isAnchored && b.isAnchored) || hingeConnects(scene.hinges, i, j)) continue;
+        var dvx = (b.isAnchored ? 0 : b.vx) - (a.isAnchored ? 0 : a.vx), dvy = (b.isAnchored ? 0 : b.vy) - (a.isAnchored ? 0 : a.vy);
+        if (Math.hypot(b.x - a.x, b.y - a.y) - bound(a) - bound(b) < Math.hypot(dvx, dvy) * SUBSTEP_CONTACT_WINDOW * dt) near[i] = near[j] = true;
+      }
+    }
+    return near;
+  }
 
   // SUBSTEP_RESOLUTION substeps per pass time: the gap (centers less segment half lengths, no nearer than
-  // touching) over the closing speed plus the orbital speed there. Must agree with the GLSL copy in physics-gpu.js.
+  // touching) over the closing speed plus the orbital speed there; per spring, the closing speed over its length
+  // (no shorter than the core) plus its frequency there. Must agree with the GLSL copy in physics-gpu.js.
   function adaptiveSubstepCount(scene, dt) {
     var bodies = scene.bodies, rate = 0;
-    for (var i = 0; i < bodies.length; i++) {
+    sceneSprings(scene).forEach(function (sp) { rate = Math.max(rate, springSubstepRate(scene, sp, dt)); });
+    for (var i = 0; scene.mutualGravity && i < bodies.length; i++) {
       for (var j = i + 1; j < bodies.length; j++) {
         var a = bodies[i], b = bodies[j];
         if (a.isAnchored && b.isAnchored) continue;
@@ -309,10 +332,42 @@
     return Math.max(1, Math.min(MAX_SUBSTEPS, Math.ceil(rate * dt * SUBSTEP_RESOLUTION)));
   }
 
+  function springSubstepRate(scene, sp, dt) {
+    var bodies = scene.bodies, a = springBodyA(sp, bodies), b = bodies[sp.bodyB];
+    if (a.isAnchored && b.isAnchored) return 0;
+    var w = springEndWeight(a, sp.localAnchorA) + springEndWeight(b, sp.localAnchorB), k = springEffectiveStiffness(sp, bodies, dt);
+    var L0 = sp.restLength, hooke = !!scene.hookeSprings;
+    if (L0 === 0) return Math.sqrt(k * w);
+    var p = getSpringWorldPoints(sp, bodies), r = Math.hypot(p.b.x - p.a.x, p.b.y - p.a.y);
+    var s = Math.max(r, (hooke ? SPRING_SUBSTEP_FLOOR : SPRING_CORE) * L0);
+    var q = springForceFactor(hooke ? s : r, L0, hooke);
+    var dvx = (b.isAnchored ? 0 : b.vx) - (a.isAnchored ? 0 : a.vx), dvy = (b.isAnchored ? 0 : b.vy) - (a.isAnchored ? 0 : a.vy);
+    return Math.hypot(dvx, dvy) / s + Math.sqrt(k * w * Math.max(1, Math.abs(q)));
+  }
+
+  // Each body's spring pull with the bodies at `poses`, at the step's start angles, plus the uniform gravity
+  // outside Planet Mode: the base of a substep's pull.
+  function substepBasePull(scene, poses, dt) {
+    var bodies = scene.bodies, hooke = !!scene.hookeSprings;
+    var base = bodies.map(function () { return scene.mutualGravity ? { x: 0, y: 0 } : { x: 0, y: GRAVITY }; });
+    sceneSprings(scene).forEach(function (sp) {
+      var a = springBodyA(sp, bodies), b = bodies[sp.bodyB];
+      if (a.isAnchored && b.isAnchored) return;
+      var pa = sp.bodyA === null ? a : poses[sp.bodyA], pb = poses[sp.bodyB];
+      var rA = rotateVec(sp.localAnchorA, a.angle), rB = rotateVec(sp.localAnchorB, b.angle);
+      var dx = (pb.x + rB.x) - (pa.x + rA.x), dy = (pb.y + rB.y) - (pa.y + rA.y);
+      var f = springEffectiveStiffness(sp, bodies, dt) * springForceFactor(Math.sqrt(dx * dx + dy * dy), sp.restLength, hooke);
+      if (!a.isAnchored) { base[sp.bodyA].x += f * dx * a.invMass; base[sp.bodyA].y += f * dy * a.invMass; }
+      if (!b.isAnchored) { base[sp.bodyB].x -= f * dx * b.invMass; base[sp.bodyB].y -= f * dy * b.invMass; }
+    });
+    return base;
+  }
+
   // The pull on free body k at poses[k], the others at theirs. With collisions on, the bounce rule (bouncePull).
-  function substepPull(scene, k, poses, apart, springPart) {
-    if (apart) return bouncePull(scene, k, poses[k].x, poses[k].y, poses, apart, springPart);
-    var bodies = scene.bodies, ax = springPart ? springPart[k].x : 0, ay = springPart ? springPart[k].y : 0;
+  function substepPull(scene, k, poses, apart, base) {
+    if (!scene.mutualGravity) return { x: base[k].x, y: base[k].y };
+    if (apart) return bouncePull(scene, k, poses[k].x, poses[k].y, poses, apart, base);
+    var bodies = scene.bodies, ax = base[k].x, ay = base[k].y;
     for (var j = 0; j < bodies.length; j++) {
       if (j === k) continue;
       var p = k < j ? pairPull(scene, bodies[k], poses[k], bodies[j], poses[j], false) : pairPull(scene, bodies[j], poses[j], bodies[k], poses[k], false);
@@ -321,15 +376,18 @@
     return { x: ax, y: ay };
   }
 
-  // Substeps for the free bodies on no hinge; the others move on at vFull. The stored velocity trails the position
+  // Substeps for the free bodies on no hinge and not nearContact; the others move on at vFull. The stored velocity trails the position
   // by half a step on both ends, as a plain step's does. vFull becomes the chord and acc the constant acceleration
   // that ends on the same velocity, so the rest of the step runs as usual. Segments keep the step's start axis.
-  function adaptiveSubsteps(scene, k, acc, u, vFull, dt, maxSpeed, friction, springPart) {
+  function adaptiveSubsteps(scene, k, acc, u, vFull, dt, maxSpeed, friction) {
     var bodies = scene.bodies, n = bodies.length, i, s, t = 0;
+    // Outside Planet Mode a body on no spring has nothing but uniform gravity, which substeps leave as it is.
+    var near = nearContact(scene, dt);
     var subs = bodies.map(function (b, m) {
-      return !b.isAnchored && !scene.hinges.some(function (hg) { return hg.bodyA === m || hg.bodyB === m; });
+      return !b.isAnchored && !near[m] && !scene.hinges.some(function (hg) { return hg.bodyA === m || hg.bodyB === m; }) &&
+        (scene.mutualGravity || sceneSprings(scene).some(function (sp) { return sp.bodyA === m || sp.bodyB === m; }));
     });
-    var apart = collisionsEnabled(scene) ? bodies.map(function (bi) {
+    var apart = collisionsEnabled(scene) && scene.mutualGravity ? bodies.map(function (bi) {
       return bodies.map(function (bj) { return bi === bj || !shapesTouch(bi, poseOf(bi), bj, poseOf(bj)); });
     }) : null;
     var poses = bodies.map(poseOf), v = new Array(n), a = new Array(n);
@@ -349,7 +407,8 @@
         poses[i].x += v[i].x * h;
         poses[i].y += v[i].y * h;
       }
-      for (i = 0; i < n; i++) if (subs[i]) a[i] = substepPull(scene, i, poses, apart, springPart);
+      var base = substepBasePull(scene, poses, dt);
+      for (i = 0; i < n; i++) if (subs[i]) a[i] = substepPull(scene, i, poses, apart, base);
       for (i = 0; i < n; i++) if (subs[i]) v[i] = advanceVelocity(v[i].x, v[i].y, h / 2, a[i].x, a[i].y, maxSpeed, friction);
     }
     // dt * phi: what a unit acceleration adds over the step, times the soft cap's scale on this body's leg.
@@ -370,6 +429,7 @@
   // of angular acceleration. Hooke's law outside a core of SPRING_CORE*restLength; inside, a
   // polynomial in r^2 matching Hooke at the rim (value, slope, curvature), 0 at r == 0; an eighth
   // keeps its push near zero above Mutual Gravity's interior pull. No damping, on purpose.
+  // scene.hookeSprings drops the core: plain Hooke all the way to zero length.
   var SPRING_CORE = 0.125;
   // Stiffness slider range, in force per pixel; loaded scenes are clamped into it.
   var SPRING_STIFFNESS_MIN = 2000;
@@ -409,9 +469,11 @@
     return { a: { x: bodyA.x + rA.x, y: bodyA.y + rA.y }, b: { x: bodyB.x + rB.x, y: bodyB.y + rB.y } };
   }
 
-  // The spring law as f in F = f*d: Hooke outside the core, the polynomial inside.
-  function springForceFactor(length, restLength) {
+  // The spring law as f in F = f*d: Hooke outside the core, the polynomial inside. At zero length
+  // plain Hooke has no direction, so it pushes nothing there.
+  function springForceFactor(length, restLength, hooke) {
     if (restLength === 0) return 1;
+    if (hooke) return length > 0 ? 1 - restLength / length : 0;
     var c = SPRING_CORE * restLength;
     if (length >= c) return 1 - restLength / length;
     var u = (length * length) / (c * c);
@@ -441,7 +503,7 @@
       var dy = (bodyB.y + rB.y) - (bodyA.y + rA.y);
       var k = springEffectiveStiffness(spring, bodies, dt);
       var length = Math.sqrt(dx * dx + dy * dy);
-      var f = k * springForceFactor(length, spring.restLength);
+      var f = k * springForceFactor(length, spring.restLength, !!scene.hookeSprings);
       var fx = f * dx, fy = f * dy;
       var tension = Math.abs(f) * length; // |F|
       if (!bodyA.isAnchored) {
@@ -467,7 +529,7 @@
       var dx = p.b.x - p.a.x, dy = p.b.y - p.a.y;
       var r = Math.sqrt(dx * dx + dy * dy), L0 = spring.restLength, c = SPRING_CORE * L0;
       var k = springEffectiveStiffness(spring, bodies, dt);
-      if (L0 === 0 || r >= c) { total += 0.5 * k * (r - L0) * (r - L0); return; }
+      if (L0 === 0 || scene.hookeSprings || r >= c) { total += 0.5 * k * (r - L0) * (r - L0); return; }
       // Inside the core: Hooke's energy at the rim plus the integral of f(r)*r from there in.
       function G(x) { var u = (x * x) / (c * c); return k * x * x * (0.5 - (L0 / c) * (15 / 16 - 5 / 16 * u + 1 / 16 * u * u)); }
       total += 0.5 * k * (c - L0) * (c - L0) + G(r) - G(c);
@@ -1910,7 +1972,7 @@
       vFull[i] = advanceVelocity(u[i].x, u[i].y, dt, acc[i].x, acc[i].y, maxSpeed, friction);
     }
     var substeps = adaptiveSubstepsOn(scene) ? adaptiveSubstepCount(scene, dt) : 1;
-    if (substeps > 1) adaptiveSubsteps(scene, substeps, acc, u, vFull, dt, maxSpeed, friction, springPart);
+    if (substeps > 1) adaptiveSubsteps(scene, substeps, acc, u, vFull, dt, maxSpeed, friction);
     var shake = scene.hinges.length ? shakeHinges(scene, bodies, vFull, alpha, swing, dt) : null;
 
     // Probes move and turn as leg 1 will: at vFull, and at the whole step's spin with any hinge impulse.
@@ -2185,6 +2247,7 @@
       yInput: scene.yInput ? { body: scene.yInput.body, property: scene.yInput.property } : null,
       invertYInput: !!scene.invertYInput,
       adaptiveSubsteps: !!scene.adaptiveSubsteps,
+      hookeSprings: !!scene.hookeSprings,
       output: scene.output ? { body: scene.output.body, bodyB: scene.output.bodyB === undefined ? null : scene.output.bodyB, property: scene.output.property } : null,
       frameWidth: scene.frameWidth,
       frameHeight: scene.frameHeight,
@@ -2388,6 +2451,8 @@
     computeAccelerations: computeAccelerations,
     SUBSTEP_RESOLUTION: SUBSTEP_RESOLUTION,
     MAX_SUBSTEPS: MAX_SUBSTEPS,
+    SUBSTEP_CONTACT_WINDOW: SUBSTEP_CONTACT_WINDOW,
+    SPRING_SUBSTEP_FLOOR: SPRING_SUBSTEP_FLOOR,
     adaptiveSubstepsOn: adaptiveSubstepsOn,
     adaptiveSubstepCount: adaptiveSubstepCount,
     runBounceCounts: runBounceCounts,

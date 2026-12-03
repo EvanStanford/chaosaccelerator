@@ -646,10 +646,14 @@
     if (message) emptyState.querySelector("p").textContent = message;
   }
 
-  // The Settings toggle only applies to Planet Mode scenes.
+  // The Settings toggle only applies to Planet Mode scenes and scenes with springs.
   function showAdaptiveSubstepsSetting(scene) {
     document.getElementById("adaptive-substeps-checkbox").checked = !!scene.adaptiveSubsteps;
-    document.getElementById("adaptive-substeps-field").hidden = !scene.mutualGravity;
+    document.getElementById("adaptive-substeps-field").hidden = !PhysicsEngine.adaptiveSubstepsOn(Object.assign({}, scene, { adaptiveSubsteps: true }));
+  }
+  function showSmoothSpringsSetting(scene) {
+    document.getElementById("smooth-springs-checkbox").checked = !scene.hookeSprings;
+    document.getElementById("smooth-springs-field").hidden = !PhysicsEngine.sceneSprings(scene).length;
   }
 
   var raw = bootScene ? JSON.stringify(bootScene) : null;
@@ -666,6 +670,7 @@
       if (outputProblem) throw new Error(outputProblem);
       document.getElementById("invert-y-input-checkbox").checked = !!scene.invertYInput;
       showAdaptiveSubstepsSetting(scene);
+      showSmoothSpringsSetting(scene);
     } catch (err) {
       showEmptyState("The scene couldn't be read (" + (err.message || err) + "). Go back and send it again.");
       mapUnusable("Cannot load the given pattern: " + (err.message || err));
@@ -2970,9 +2975,30 @@
     if (AppTips.view() === "grid" && !AppTips.showing()) scheduleColorSpreadCheck();
   }, Math.max(0, ADVANCED_MODE_TIP_PAGE_MS - performance.now()));
 
+  // Planet Mode at zoom 150 or more, substeps off: opens Settings at the switch, and OK turns it on.
+  var ADAPTIVE_SUBSTEPS_TIP_ZOOM = 150;
+  var adaptiveSubstepsField = document.getElementById("adaptive-substeps-field");
+  var adaptiveSubstepsCheckbox = document.getElementById("adaptive-substeps-checkbox");
+  function maybeShowAdaptiveSubstepsTip() {
+    if (!scene || !scene.mutualGravity || scene.adaptiveSubsteps || global.AppMode.isSimple() ||
+        DEFAULT_SCALE / view.scale < ADAPTIVE_SUBSTEPS_TIP_ZOOM) {
+      AppTips.drop("adaptive-substeps");
+      return false;
+    }
+    if (!AppTips.ready("adaptive-substeps")) return false;
+    settingsMenu.set(true);
+    adaptiveSubstepsField.scrollIntoView({ block: "nearest" });
+    if (AppTips.show("adaptive-substeps", adaptiveSubstepsField, function () {
+      if (!adaptiveSubstepsCheckbox.checked) adaptiveSubstepsCheckbox.click();
+    })) return true;
+    scheduleColorSpreadCheck();
+    return false;
+  }
+
   // One popover, so tips run in priority order: the speed cap explains a collapsed spread; Color Zoom does not.
   function checkSettledViewTips() {
-    if (maybeShowMapIntroTip() || maybeShowVelocityCapTip() || maybeShowZoomInTip() || maybeShowAdvancedModeTip()) return;
+    if (maybeShowMapIntroTip() || maybeShowVelocityCapTip() || maybeShowAdaptiveSubstepsTip() || maybeShowZoomInTip() ||
+        maybeShowAdvancedModeTip()) return;
     checkColorSpreadAndMaybeSuggestColorZoom();
   }
 
@@ -9480,6 +9506,7 @@
     scene = nextScene;
     document.getElementById("invert-y-input-checkbox").checked = !!scene.invertYInput;
     showAdaptiveSubstepsSetting(scene);
+    showSmoothSpringsSetting(scene);
     sceneGeneration += 1;
     reuse.image = null;
     reuseDropSource();
@@ -9559,6 +9586,14 @@
     if (!!scene.adaptiveSubsteps === on) return;
     var shared = global.FractalGrid.shareState().view;
     scene.adaptiveSubsteps = on;
+    if (on) AppTips.done("adaptive-substeps");
+    rerunSceneView(shared);
+  };
+
+  global.FractalGrid.setHookeSprings = function (on) {
+    if (!!scene.hookeSprings === on) return;
+    var shared = global.FractalGrid.shareState().view;
+    scene.hookeSprings = on;
     rerunSceneView(shared);
   };
 
@@ -10474,7 +10509,7 @@
     var s = ShareUrl.decode(job.fragment).scene;
     var sceneJSON = snakeKeys({
       bodies: s.bodies, hinges: s.hinges, springs: s.springs, xInput: s.xInput, yInput: s.yInput, invertYInput: s.invertYInput, output: s.output,
-      edgeMode: s.edgeMode, mutualGravity: s.mutualGravity, collisionsEnabled: s.collisionsEnabled, adaptiveSubsteps: !!s.adaptiveSubsteps, friction: s.friction,
+      edgeMode: s.edgeMode, mutualGravity: s.mutualGravity, collisionsEnabled: s.collisionsEnabled, adaptiveSubsteps: !!s.adaptiveSubsteps, hookeSprings: !!s.hookeSprings, friction: s.friction,
       simulationSteps: s.simulationSteps, frameWidth: s.frameWidth, frameHeight: s.frameHeight,
     });
     sceneJSON.view = exportViewJSON(job.view);

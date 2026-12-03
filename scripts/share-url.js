@@ -322,6 +322,7 @@
     if (scene.mutualGravity) fields.push("mgrv:t");
     if (scene.collisionsEnabled === false) fields.push("coll:f");
     if (scene.adaptiveSubsteps) fields.push("asub:t");
+    if (scene.hookeSprings) fields.push("hook:t");
     if (scene.friction > 0) fields.push("fric:" + sceneNum(scene.friction));
     if (scene.simulationSteps && scene.simulationSteps !== DEFAULT_STEPS) fields.push("step:" + scene.simulationSteps);
     fields.push("frmw:" + sceneNum(scene.frameWidth));
@@ -364,6 +365,7 @@
     if (fields.basn !== undefined) scene.basins = splitList(fields.basn).map(decodeBasin);
     if (fields.yinv !== undefined) scene.invertYInput = parseBool(fields.yinv, "yinv");
     if (fields.asub !== undefined) scene.adaptiveSubsteps = parseBool(fields.asub, "asub");
+    if (fields.hook !== undefined) scene.hookeSprings = parseBool(fields.hook, "hook");
     return scene;
   }
 
