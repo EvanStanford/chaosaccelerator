@@ -103,9 +103,9 @@
   }
 
   // ---- Mutual Gravity: every body attracts every other by inverse square. Gravitational mass
-  // is NOT body.mass (anchors have invMass 0 but must pull): shape-derived, anchors 10x denser.
-  var ANCHORED_GRAVITY_DENSITY = 10;
-  // Tuned so an anchored radius-30 circle pulls at about GRAVITY from 300px.
+  // is NOT body.mass (anchors have invMass 0 but must pull): shape-derived, anchors 3x denser.
+  var ANCHORED_GRAVITY_DENSITY = 3;
+  // An anchored radius-30 circle pulls at about GRAVITY from 160px.
   var MUTUAL_GRAVITY_CONSTANT = 2500;
 
   function gravitationalMass(body) {

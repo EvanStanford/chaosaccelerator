@@ -25,6 +25,8 @@
   var TICK_PX = 8;
   var CLICK_PX = 3;
   var RETRACT_MS = 260, FADE_MS = 140;
+  // Readings are this many times the map's meters per pixel; the Zoom readout is left at its own scale.
+  var LENGTH_FACTOR = 3.16;
 
   function roundedPath(x0, y0, x1, y1, tl, tr, br, bl) {
     return "M" + (x0 + tl) + " " + y0 + "H" + (x1 - tr) + "A" + tr + " " + tr + " 0 0 1 " + x1 + " " + (y0 + tr) +
@@ -136,7 +138,7 @@
     var center = caseCenter(origin, angle, tape.flip);
     readout.style.left = center.x + "px";
     readout.style.top = center.y + "px";
-    var meters = out * mpp;
+    var meters = out * mpp * LENGTH_FACTOR;
     lengthEl.innerHTML = lengthHTML(meters);
     scaleEl.textContent = meters > 0 ? global.FractalGrid.lengthScaleLabel(meters) : "";
     root.hidden = false;

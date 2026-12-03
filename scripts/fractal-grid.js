@@ -6738,25 +6738,42 @@
     hoverCtx.restore();
   }
 
-  // Every inspected point's bodies at `step` (inspectedRowAt): anchored ones in the builder's colors under all
-  // the runs, the rest in the point's own color.
+  // 0 is drawn on top: moving Output, moving Inputs, other moving bodies, anchored Inputs (or Output), other anchored.
+  function bodyLayer(i) {
+    var isOutput = PhysicsEngine.outputBodyIndices(scene.output).indexOf(i) >= 0;
+    var isInput = [scene.xInput, scene.yInput].some(function (m) { return m && m.body === i; });
+    if (scene.bodies[i].isAnchored) return isOutput || isInput ? 3 : 4;
+    return isOutput ? 0 : isInput ? 1 : 2;
+  }
+
+  // Runs of {shown: rows by body, color}, layer by layer with springs under the moving bodies; in each layer the
+  // first run ends up on top. Anchored bodies keep the builder's colors.
+  function drawRunsLayered(runs, arrows) {
+    var layers = scene.bodies.map(function (body, i) { return bodyLayer(i); });
+    var topLast = runs.slice().reverse();
+    function drawLayer(layer) {
+      topLast.forEach(function (run) {
+        for (var i = 0; i < run.shown.length; i++) {
+          if (run.shown[i] && layers[i] === layer) drawHoverBody(scene.bodies[i], run.shown[i], scene.bodies[i].isAnchored ? null : run.color);
+        }
+      });
+    }
+    drawLayer(4);
+    drawLayer(3);
+    topLast.forEach(function (run) { drawHoverSprings(run.shown, run.color); });
+    drawLayer(2);
+    drawLayer(1);
+    drawLayer(0);
+    if (arrows) topLast.forEach(function (run) { drawOffscreenMappingArrows(run.shown, run.color); });
+  }
+
+  // Every inspected point's bodies at `step` (inspectedRowAt), moving ones in the point's own color.
   function drawInspectedAtStep(step) {
     var runs = [];
     inspectedGroups.forEach(function (group) {
       group.points.forEach(function (entry) { runs.push({ shown: inspectedRowAt(entry, step), color: entry.color }); });
     });
-    runs.forEach(function (run) {
-      for (var i = 0; i < run.shown.length; i++) {
-        if (run.shown[i] && scene.bodies[i].isAnchored) drawHoverBody(scene.bodies[i], run.shown[i]);
-      }
-    });
-    runs.forEach(function (run) {
-      for (var i = 0; i < run.shown.length; i++) {
-        if (run.shown[i] && !scene.bodies[i].isAnchored) drawHoverBody(scene.bodies[i], run.shown[i], run.color);
-      }
-      drawHoverSprings(run.shown, run.color);
-      drawOffscreenMappingArrows(run.shown, run.color);
-    });
+    drawRunsLayered(runs, true);
   }
 
   // The wrap boundary (PhysicsEngine.step), so a wrap reads as wrapped; a no-op without a locked frame.
@@ -6837,18 +6854,13 @@
     hoverCtx.clearRect(0, 0, hoverCanvas.width, hoverCanvas.height);
     setHoverTransform();
     drawFrameBoundary();
-    offsetScene.bodies.forEach(function (body, i) {
-      drawHoverBody(scene.bodies[i], {
-        x: body.x,
-        y: body.y,
-        angle: body.angle,
-        // PhysicsGPU.shapeHalf, the quantity the shader packs into alpha.
-        half: PhysicsGPU.shapeHalf([body], 0),
-      });
-    });
-    drawHoverSprings(offsetScene.bodies.map(function (body) {
-      return { x: body.x, y: body.y, angle: body.angle, half: PhysicsGPU.shapeHalf([body], 0) };
-    }));
+    drawRunsLayered([{
+      // PhysicsGPU.shapeHalf, the quantity the shader packs into alpha.
+      shown: offsetScene.bodies.map(function (body) {
+        return { x: body.x, y: body.y, angle: body.angle, half: PhysicsGPU.shapeHalf([body], 0) };
+      }),
+      color: null,
+    }], false);
     drawHoverInputVelocityArrows(offsetScene);
     drawInspectedAtStep(0);
     drawHoverBasins();
@@ -6883,10 +6895,8 @@
       shownRows[i] = (frame.isFinal && replay.wrapOverride && i === replay.wrapOverride.bodyIndex)
         ? { x: replay.wrapOverride.x, y: replay.wrapOverride.y, angle: replay.wrapOverride.angle, half: row[i].half }
         : row[i];
-      drawHoverBody(scene.bodies[i], shownRows[i]);
     }
-    drawHoverSprings(shownRows);
-    drawOffscreenMappingArrows(shownRows);
+    drawRunsLayered([{ shown: shownRows, color: null }], true);
   }
   // Lifespan is one fact about the whole run (known since findWrapStopStep): held for every frame.
   function replayBackground(replay, frame) {

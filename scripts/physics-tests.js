@@ -3094,8 +3094,8 @@
   );
 
   addTest(
-    "Mutual Gravity: an anchored body pulls at 10x density and never gets pulled",
-    "the one rule that isn't plain Newton: anchored bodies have mass 0 in the solver (that IS how 'immovable' is spelled), so gravitational mass has to come from the shape instead, with the 10x applied",
+    "Mutual Gravity: an anchored body pulls at its anchored density and never gets pulled",
+    "the one rule that isn't plain Newton: anchored bodies have mass 0 in the solver (that IS how 'immovable' is spelled), so gravitational mass has to come from the shape instead, with ANCHORED_GRAVITY_DENSITY applied",
     function () {
       function pullOn0(secondAnchored) {
         var scene = {
@@ -3109,7 +3109,7 @@
         return PhysicsEngine.computeAccelerations(scene)[0].x;
       }
       var free = pullOn0(false), anchored = pullOn0(true);
-      var ratio = anchored / free;
+      var ratio = anchored / free, want = PhysicsEngine.ANCHORED_GRAVITY_DENSITY;
 
       // And it must stay put while doing it.
       var scene = {
@@ -3125,9 +3125,9 @@
       var pulledIn = 700 - scene.bodies[0].x > 5;
 
       return {
-        pass: Math.abs(ratio - 10) < 1e-9 && anchorDrift === 0 && pulledIn,
+        pass: Math.abs(ratio - want) < 1e-9 && anchorDrift === 0 && pulledIn,
         detail: "identical neighbor pulls " + free.toFixed(3) + " free vs " + anchored.toFixed(3) +
-          " anchored (ratio " + ratio.toFixed(6) + ", want 10); anchor drifted " + anchorDrift.toFixed(6) +
+          " anchored (ratio " + ratio.toFixed(6) + ", want " + want + "); anchor drifted " + anchorDrift.toFixed(6) +
           "px over 60 steps; free body was drawn toward it=" + pulledIn,
       };
     }
@@ -3172,10 +3172,10 @@
     }
   );
 
-  // A ball falling ~560px onto an anchored planet of its own size, hitting at ~1500px/s into a ~19,600px/s^2 pull.
-  // t in [0, 1] walks the start 6px, through every phase of the hit within a step.
+  // A ball falling ~560px onto a large anchored planet. t in [0, 1] walks the start 6px, through every phase of the
+  // hit within a step.
   function planetDropScene(t) {
-    var b = PhysicsEngine.createCircle(667.0 + 0.16 * t, -14.9 + 6.29 * t, 45, false), p = PhysicsEngine.createCircle(690.2, 551.7, 45, true);
+    var b = PhysicsEngine.createCircle(667.0 + 0.16 * t, -14.9 + 6.29 * t, 45, false), p = PhysicsEngine.createCircle(690.2, 551.7, 82, true);
     return { bodies: [b, p], hinges: [], springs: [], frameWidth: 1476, frameHeight: 1080, edgeMode: "infinite",
       mutualGravity: true, collisionsEnabled: true, friction: 0 };
   }
@@ -3203,7 +3203,7 @@
 
   addTest(
     "Mutual Gravity: a small ball on a dense planet neither settles nor escapes",
-    "first-order bounces lost or gained energy by where the hit fell: a radius-20 ball on a 10x dense radius-60 planet settled within seconds, or with the old substeps off climbed until it escaped. An elastic bounce keeps its height",
+    "first-order bounces lost or gained energy by where the hit fell: a radius-20 ball on a dense radius-60 planet settled within seconds, or with the old substeps off climbed until it escaped. An elastic bounce keeps its height",
     function () {
       var p = PhysicsEngine.createCircle(0, -420, 20, false), c = PhysicsEngine.createCircle(0, 0, 60, true);
       var sc = { bodies: [p, c], hinges: [], springs: [], frameWidth: 1000, frameHeight: 1000, edgeMode: "infinite", mutualGravity: true, collisionsEnabled: true, friction: 0 };
@@ -3291,7 +3291,7 @@
       var hover = PhysicsEngine.computeAccelerations({ bodies: [PhysicsEngine.createCircle(664.4, 369, 45, false),
         PhysicsEngine.createLine(696.4, 631.9, 545.625, 0, true)], hinges: [], springs: [], mutualGravity: true, collisionsEnabled: true })[0];
       return {
-        pass: worst < 1e-5 && hover.y > 500,
+        pass: worst < 1e-5 && hover.y > 100,
         detail: "against a 4000-piece sum, worst relative difference " + worst.toExponential(1) + "; the reported ball is pulled " + hover.y.toFixed(0) + "px/s^2 toward the line",
       };
     }
@@ -3646,7 +3646,7 @@
     "Mutual Gravity: an orbit clear of the surface is a closed Kepler ellipse",
     "reported as an orbit coming out 'a very different shape' from what Kepler predicts. Widening MUTUAL_GRAVITY_SOFTENING for the bounce had put a flattened, non-inverse-square region around every body, and an orbit dipping into one precesses instead of closing: 177 degrees per lap on the reported scene. This pins the property that matters: an orbit that stays clear of the bodies themselves must close, lap after lap, at the distance Kepler says",
     function () {
-      // 500px out at 300px/s tangential: a wide ellipse clear of both surfaces.
+      // 500px out at 0.8 of the circular speed: a wide ellipse clear of both surfaces.
       var scene = {
         mutualGravity: true,
         bodies: [
@@ -3655,11 +3655,11 @@
         ],
         hinges: [],
       };
-      scene.bodies[0].vy = 300;
 
       // Closed form from the engine's own constants: compares against Kepler.
       var mu = PhysicsEngine.MUTUAL_GRAVITY_CONSTANT * PhysicsEngine.gravitationalMass(scene.bodies[1]);
-      var r0 = 500, v0 = 300, L = r0 * v0;
+      var r0 = 500, v0 = 0.8 * Math.sqrt(mu / r0), L = r0 * v0;
+      scene.bodies[0].vy = v0;
       var E = v0 * v0 / 2 - mu / r0;
       var semiMajor = -mu / (2 * E);
       var ecc = Math.sqrt(Math.max(0, 1 + 2 * E * L * L / (mu * mu)));
@@ -3837,7 +3837,7 @@
       function falling() {
         var probe = PhysicsEngine.createCircle(600, 250, 15, false);
         return {
-          bodies: [probe, PhysicsEngine.createCircle(600, 400, 40, true)],
+          bodies: [probe, PhysicsEngine.createCircle(600, 400, 73, true)],
           hinges: [], frameWidth: 1200, frameHeight: 800, edgeMode: "infinite", mutualGravity: true, collisionsEnabled: false,
         };
       }
@@ -4250,7 +4250,7 @@
           var s = portalScene([PhysicsEngine.createCircle(420, y, 10, false)], exit);
           s.mutualGravity = true;
           return s;
-        }, 60),
+        }, 90),
         portalTooth("sprung pair", function (y) {
           var s = portalScene([PhysicsEngine.createCircle(420, y, 10, false), PhysicsEngine.createCircle(420, y - 90, 10, false)], exit);
           s.springs.push({ bodyA: 2, bodyB: 3, localAnchorA: { x: 0, y: 0 }, localAnchorB: { x: 0, y: 0 }, stiffness: 5000, restLength: 90 });
@@ -4642,7 +4642,7 @@
         s.xInput = null; s.yInput = null; s.output = { body: 2, property: "y" };
         return s;
       }
-      var STEPS = 50;
+      var STEPS = 70;
       var js = PhysicsEngine.cloneScene(scene());
       js.bodies.forEach(PhysicsEngine.computeMass);
       var traj = PhysicsGPU.runSceneOnGPU(scene(), STEPS);
@@ -5028,7 +5028,7 @@
           var s = withFriction(portalScene([PhysicsEngine.createCircle(420, y, 10, false)], exit));
           s.mutualGravity = true;
           return s;
-        }, 70),
+        }, 120),
         portalTooth("sprung pair", function (y) {
           var s = withFriction(portalScene([PhysicsEngine.createCircle(420, y, 10, false), PhysicsEngine.createCircle(420, y - 90, 10, false)], exit));
           s.springs.push({ bodyA: 2, bodyB: 3, localAnchorA: { x: 0, y: 0 }, localAnchorB: { x: 0, y: 0 }, stiffness: 5000, restLength: 90 });
