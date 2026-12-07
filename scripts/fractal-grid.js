@@ -35,6 +35,7 @@
     pausePlayback: function () {},
     metersPerPixel: function () { return 0; },
     lengthScaleLabel: function () { return ""; },
+    toggleRelativePlot: function () {},
     setLyapunovChallenge: function (challenge) { lyapunovChallenge = challenge || null; },
   };
 
@@ -306,6 +307,7 @@
   var btnInspectPoint = document.getElementById("btn-inspect-point");
   var btnInspectLine = document.getElementById("btn-inspect-line");
   var btnInspectContour = document.getElementById("btn-inspect-contour");
+  var btnInspectGrid = document.getElementById("btn-inspect-grid");
   var btnInspectClearAll = document.getElementById("btn-inspect-clear-all");
   var btnMovieInspect = document.getElementById("movie-inspect");
   var btnSuperlativeLargest = document.getElementById("btn-superlative-largest");
@@ -330,6 +332,9 @@
   var reusePictureCheckbox = document.getElementById("reuse-picture-checkbox");
   var inspectLineSampleCountSlider = document.getElementById("inspect-line-sample-count-slider");
   var inspectLineSampleCountReadout = document.getElementById("inspect-line-sample-count-readout");
+  var inspectGridSizeField = document.getElementById("inspect-grid-size-field");
+  var inspectGridSizeSlider = document.getElementById("inspect-grid-size-slider");
+  var inspectGridSizeReadout = document.getElementById("inspect-grid-size-readout");
   var gridPlayPauseBtn = document.getElementById("grid-play-pause");
   var evolutionInspectCheckbox = document.getElementById("evolution-inspect-checkbox");
   var gridTimelineSection = document.getElementById("grid-timeline-section");
@@ -3179,10 +3184,11 @@
   }
 
   // ---- Inspect: locked reference points played back alongside the hover ----
-  // Groups: "point" (one entry), "line" (entries along a drag), "contour" (entries along a level line). An entry is
-  // trajectoryEntry's result plus a color.
+  // Groups: "point" (one entry), "line" (entries along a drag), "contour" (entries along a level line), "grid" (entries
+  // over a dragged box). An entry is trajectoryEntry's result plus a color.
   var MAX_INSPECT_POINTS = 300;
-  var inspectedGroups = []; // each: { type, points: [...], startWorld, endWorld (line/contour), contourPoints (contour only) }
+  // each: { type, points: [...], startWorld, endWorld (line/contour/grid), contourPoints (contour only), cells (grid only) }
+  var inspectedGroups = [];
   function totalInspectedPointCount() {
     var total = 0;
     for (var i = 0; i < inspectedGroups.length; i++) total += inspectedGroups[i].points.length;
@@ -3190,9 +3196,9 @@
   }
 
   // Which drag the next gesture commits to. "point" is touch-only (no hover) and never takes the drag from panning.
-  var inspectArmMode = null; // null | "point" | "line" | "contour"
+  var inspectArmMode = null; // null | "point" | "line" | "contour" | "grid"
   function inspectArmTakesDrag() {
-    return inspectArmMode === "line";
+    return inspectArmMode === "line" || inspectArmMode === "grid";
   }
   function disarmInspect() {
     inspectArmMode = null;
@@ -3200,6 +3206,7 @@
     btnInspectPoint.classList.remove("inspect-armed");
     btnInspectLine.classList.remove("inspect-armed");
     btnInspectContour.classList.remove("inspect-armed");
+    btnInspectGrid.classList.remove("inspect-armed");
   }
 
   // Never reassigned, so removing a point never recolors the others; resets only once every group is gone.
@@ -3236,10 +3243,52 @@
     return points;
   }
 
+  // Inspect (Grid): size squared points over the box, row by row from the drag's start corner. The plots draw an
+  // INSPECT_GRID_MESH square mesh, so size - 1 is a multiple of INSPECT_GRID_MESH - 1; the points between bend it.
+  var INSPECT_GRID_MESH = 5, INSPECT_GRID_MAX = 49;
+  var inspectGridSize = gridSizeOf(Number(inspectGridSizeSlider.value) || 17);
+  function gridSizeOf(n) {
+    var step = INSPECT_GRID_MESH - 1;
+    return clamp(step * Math.round((n - 1) / step) + 1, INSPECT_GRID_MESH, INSPECT_GRID_MAX);
+  }
+  // A grid past MAX_INSPECT_POINTS fits only with nothing else inspected.
+  function gridFits(size) {
+    var used = reservedPointCount();
+    return used === 0 || used + size * size <= MAX_INSPECT_POINTS;
+  }
+  function gridWorldPoints(start, end, n) {
+    var points = [];
+    for (var r = 0; r < n; r++) {
+      for (var c = 0; c < n; c++) {
+        var px = lerpWorldPoint(start, end, c / (n - 1)), py = lerpWorldPoint(start, end, r / (n - 1));
+        points.push({ x: px.x, xLo: px.xLo, y: py.y, yLo: py.yLo });
+      }
+    }
+    return points;
+  }
+  function onGridMeshLine(cell, n) {
+    var every = (n - 1) / (INSPECT_GRID_MESH - 1);
+    return Math.floor(cell / n) % every === 0 || cell % n % every === 0;
+  }
+  function gridMeshCells(n) {
+    var cells = [];
+    for (var cell = 0; cell < n * n; cell++) if (onGridMeshLine(cell, n)) cells.push(cell);
+    return cells;
+  }
+  // Hue by column as along a line, light to dark by row, so a turned or flipped mesh still shows which way is which.
+  function inspectGridPointColor(cell, n) {
+    var col = cell % n, row = Math.floor(cell / n);
+    var color = inspectLinePointColor(col, n);
+    if (!ColorBlind.on()) color.fill = "hsl(" + col * (INSPECT_LINE_MAX_HUE / (n - 1)) + ", 100%, " + (72 - 30 * row / (n - 1)) + "%)";
+    color.made = ["grid", cell, n];
+    return color;
+  }
+
   function remadeInspectColor(color) {
     var m = color && color.made;
     if (!m) return color;
     if (m[0] === "point") return lockedPointColor(m[1]);
+    if (m[0] === "grid") return inspectGridPointColor(m[1], m[2]);
     return inspectLinePointColor(m[1], m[2]);
   }
 
@@ -3320,8 +3369,16 @@
   inspectLinePreviewLine.setAttribute("stroke-dasharray", "6,4");
   inspectLinePreviewLine.setAttribute("hidden", "");
   inspectPreviewSvg.appendChild(inspectLinePreviewLine);
+  // Inspect (Grid)'s box; its dots share the line's pool.
+  var inspectGridPreviewBox = document.createElementNS(SVG_NS, "polygon");
+  ["stroke", "stroke-width", "stroke-dasharray"].forEach(function (name) {
+    inspectGridPreviewBox.setAttribute(name, inspectLinePreviewLine.getAttribute(name));
+  });
+  inspectGridPreviewBox.setAttribute("fill", "none");
+  inspectGridPreviewBox.setAttribute("hidden", "");
+  inspectPreviewSvg.appendChild(inspectGridPreviewBox);
   var inspectLinePreviewDots = [];
-  for (var cli = 0; cli < INSPECT_LINE_SAMPLE_MAX; cli++) {
+  for (var cli = 0; cli < Math.max(INSPECT_LINE_SAMPLE_MAX, gridMeshCells(INSPECT_GRID_MAX).length); cli++) {
     var dot = document.createElementNS(SVG_NS, "circle");
     dot.setAttribute("r", "6");
     dot.setAttribute("stroke", "#000000");
@@ -3339,15 +3396,28 @@
     inspectLinePreviewLine.setAttribute("y1", startPx.y);
     inspectLinePreviewLine.setAttribute("x2", endPx.x);
     inspectLinePreviewLine.setAttribute("y2", endPx.y);
-    var points = evenlySpacedPoints(startWorld, endWorld, inspectLineSampleCount);
+    // Attributes, not .hidden: the IDL property is unreliable on SVGElement.
+    inspectLinePreviewLine.removeAttribute("hidden");
+    showInspectPreviewDots(evenlySpacedPoints(startWorld, endWorld, inspectLineSampleCount), function (i) { return inspectLinePointColor(i); }, frame);
+  }
+  // The box and the points on its mesh lines.
+  function updateInspectGridPreview(startWorld, endWorld) {
+    var n = inspectGridSize, frame = canvasAreaFrame(), points = gridWorldPoints(startWorld, endWorld, n), cells = gridMeshCells(n);
+    var corners = [points[0], points[n - 1], points[n * n - 1], points[n * (n - 1)]].map(function (p) {
+      var px = worldPointToCanvasArea(p, frame);
+      return px.x + "," + px.y;
+    });
+    inspectGridPreviewBox.setAttribute("points", corners.join(" "));
+    inspectGridPreviewBox.removeAttribute("hidden");
+    showInspectPreviewDots(cells.map(function (cell) { return points[cell]; }), function (i) { return inspectGridPointColor(cells[i], n); }, frame);
+  }
+  function showInspectPreviewDots(points, colorOf, frame) {
     points.forEach(function (worldPoint, i) {
       var px = worldPointToCanvasArea(worldPoint, frame);
       inspectLinePreviewDots[i].setAttribute("cx", px.x);
       inspectLinePreviewDots[i].setAttribute("cy", px.y);
-      inspectLinePreviewDots[i].setAttribute("fill", inspectLinePointColor(i).fill);
+      inspectLinePreviewDots[i].setAttribute("fill", colorOf(i).fill);
     });
-    // Attributes, not .hidden: the IDL property is unreliable on SVGElement.
-    inspectLinePreviewLine.removeAttribute("hidden");
     for (var i = 0; i < inspectLinePreviewDots.length; i++) {
       if (i < points.length) inspectLinePreviewDots[i].removeAttribute("hidden");
       else inspectLinePreviewDots[i].setAttribute("hidden", "");
@@ -3355,6 +3425,7 @@
   }
   function hideInspectLinePreview() {
     inspectLinePreviewLine.setAttribute("hidden", "");
+    inspectGridPreviewBox.setAttribute("hidden", "");
     inspectLinePreviewDots.forEach(function (d) { d.setAttribute("hidden", ""); });
   }
 
@@ -3392,6 +3463,25 @@
     }
     return svg;
   }
+  // A grid row's icon: three by three dots in the colors of the grid's corners, edge middles and center.
+  function inspectGridIcon() {
+    var svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 18 28");
+    svg.setAttribute("width", "18");
+    svg.setAttribute("height", "28");
+    for (var i = 0; i < 9; i++) {
+      var dot = document.createElementNS(SVG_NS, "circle"), r = Math.floor(i / 3), c = i % 3;
+      dot.setAttribute("cx", String(3.5 + c * 5.5));
+      dot.setAttribute("cy", String(8.5 + r * 5.5));
+      dot.setAttribute("r", "2.6");
+      var n = INSPECT_GRID_MESH, half = (n - 1) / 2;
+      dot.setAttribute("fill", inspectGridPointColor(r * half * n + c * half, n).fill);
+      dot.setAttribute("stroke", "#000");
+      dot.setAttribute("stroke-width", "0.8");
+      svg.appendChild(dot);
+    }
+    return svg;
+  }
 
   // Decimal places for a millionth of a pixel at the view's zoom (ShareUrl.centerDecimals).
   function viewPlaces() { return ShareUrl.centerDecimals(view.scale); }
@@ -3418,7 +3508,7 @@
     } else {
       icon.className = "inspect-row-icon";
       icon.setAttribute("aria-hidden", "true");
-      icon.appendChild(inspectLineIcon(type === "contour"));
+      icon.appendChild(type === "grid" ? inspectGridIcon() : inspectLineIcon(type === "contour"));
     }
     var coords = document.createElement("div");
     coords.className = "inspect-coords-group";
@@ -3472,17 +3562,17 @@
     for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
     return true;
   }
+  // b minus a in one field of two trajectory rows: the hi word plus the lower words an extended-precision log carries (PhysicsGPU xLo/yLo).
+  function rowDelta(a, b, field) {
+    var d = b[field] - a[field], la = a[field + "Lo"], lb = b[field + "Lo"];
+    if (la && lb) for (var w = 0; w < la.length && w < lb.length; w++) d += lb[w] - la[w];
+    return d;
+  }
   function separationSeries(entries) {
     if (separationCache && sameEntries(separationCache.entries, entries)) return separationCache;
     var n = entries.length, steps = 0, s, i, k;
     entries.forEach(function (entry) { steps = Math.max(steps, entry.effectiveMaxStep); });
     var distance = new Float64Array(steps);
-    // The hi word plus the lower words an extended-precision log carries (PhysicsGPU xLo/yLo).
-    function delta(a, b, field) {
-      var d = b[field] - a[field], la = a[field + "Lo"], lb = b[field + "Lo"];
-      if (la && lb) for (var w = 0; w < la.length && w < lb.length; w++) d += lb[w] - la[w];
-      return d;
-    }
     var offsets = null, mean = null;
     for (s = 0; s < steps; s++) {
       // Each run's offset from the first, which keeps the lower words; the spread is the same about any origin.
@@ -3492,7 +3582,7 @@
       for (i = 0; i < n; i++) {
         var row = inspectedRowAt(entries[i], s);
         for (k = 0; k < base.length; k++) {
-          var dx = delta(base[k], row[k], "x"), dy = delta(base[k], row[k], "y");
+          var dx = rowDelta(base[k], row[k], "x"), dy = rowDelta(base[k], row[k], "y");
           offsets[i * m + 2 * k] = dx; offsets[i * m + 2 * k + 1] = dy;
           mean[2 * k] += dx / n; mean[2 * k + 1] += dy / n;
         }
@@ -3704,12 +3794,15 @@
     updateSeparationPlot();
     updateInspectButtons();
     restartCurrentPreview();
+    drawRelativePlot();
+    drawSurfacePlot();
   }
   function updateInspectButtons() {
     var full = reservedPointCount() >= MAX_INSPECT_POINTS;
     btnInspectPoint.disabled = full;
     btnInspectLine.disabled = full;
     btnInspectContour.disabled = full;
+    btnInspectGrid.disabled = !gridFits(inspectGridSize);
     btnInspectClearAll.hidden = inspectedGroups.length === 0 && !lockJob;
     updateMovieInspectButton();
   }
@@ -4077,6 +4170,32 @@
     });
   }
 
+  // Inspect (Grid) drag, all of its points or none.
+  function lockGridOfPoints(startWorld, endWorld, size, places, linkItem) {
+    var worldPoints = gridWorldPoints(startWorld, endWorld, size);
+    if (!gridFits(size)) {
+      toastInspectFull(false, linkItem);
+      return;
+    }
+    if (places === undefined) places = viewPlaces();
+    startLockJob({
+      type: "grid", worldPoints: worldPoints,
+      describe: [{ type: "grid", a: startWorld, b: endWorld, size: size, places: places }],
+      colorOf: function (i) { return inspectGridPointColor(i, size); },
+      relock: function () { lockGridOfPoints(startWorld, endWorld, size, places, linkItem); },
+      finish: function (entries) {
+        // cells[k]: where points[k] sits in the grid, so a failed run leaves a gap.
+        var points = [], cells = [];
+        entries.forEach(function (entry, i) {
+          if (entry) { points.push(entry); cells.push(i); }
+        });
+        if (points.length === 0) return false;
+        inspectedGroups.push({ type: "grid", points: points, cells: cells, size: size, startWorld: startWorld, endWorld: endWorld, places: places });
+        return true;
+      },
+    });
+  }
+
   // ---- Inspect (Contour): points evenly spaced along the Output's level line through a click ----
   // Marching squares on a sample of the view at one sample per screen pixel, linear along cell edges.
   // A contour grid is { width, height, t }, t row by row from the bottom.
@@ -4308,6 +4427,7 @@
     btnInspectPoint.classList.toggle("inspect-armed", mode === "point");
     btnInspectLine.classList.toggle("inspect-armed", mode === "line");
     btnInspectContour.classList.toggle("inspect-armed", mode === "contour");
+    btnInspectGrid.classList.toggle("inspect-armed", mode === "grid");
   }
   btnInspectPoint.addEventListener("click", function () {
     AppTips.done("map-intro");
@@ -4321,6 +4441,10 @@
   btnInspectContour.addEventListener("click", function () {
     if (reservedPointCount() >= MAX_INSPECT_POINTS) return;
     armInspect("contour");
+  });
+  btnInspectGrid.addEventListener("click", function () {
+    if (!gridFits(inspectGridSize)) return;
+    armInspect("grid");
   });
 
   btnInspectClearAll.addEventListener("click", clearInspected);
@@ -5639,7 +5763,9 @@
     lastClientY = clientY;
     if (inspectArmTakesDrag()) {
       if (dragDistance >= CLICK_DRAG_THRESHOLD) {
-        updateInspectLinePreview(inspectDragStartWorld, snappedWorldPointFromEvent({ clientX: clientX, clientY: clientY }));
+        var dragEnd = snappedWorldPointFromEvent({ clientX: clientX, clientY: clientY });
+        if (inspectArmMode === "grid") updateInspectGridPreview(inspectDragStartWorld, dragEnd);
+        else updateInspectLinePreview(inspectDragStartWorld, dragEnd);
       }
       return;
     }
@@ -5660,6 +5786,7 @@
           if (statsPanel) statsPanel.unpin(); else setPinnedOverlay(null);
         }
         else if (inspectArmMode === "line") showInspectToast("Drag to inspect a line");
+        else if (inspectArmMode === "grid") showInspectToast("Drag a box to inspect a grid");
         else if (inspectArmMode === "contour") lockContourAt(clientX, clientY);
         // Nothing arms without the Inspect card open, so a collapsed card is checked explicitly here.
         else if (inspectMenu.isOpen()) {
@@ -5669,6 +5796,8 @@
         }
       } else if (inspectArmMode === "line") {
         lockLineOfPoints(inspectDragStartWorld, current);
+      } else if (inspectArmMode === "grid") {
+        lockGridOfPoints(inspectDragStartWorld, current, inspectGridSize);
       }
       inspectDragStartWorld = null;
     }
@@ -6084,6 +6213,14 @@
   inspectLineSampleCountSlider.addEventListener("input", function () {
     inspectLineSampleCount = Number(inspectLineSampleCountSlider.value);
     inspectLineSampleCountReadout.textContent = String(inspectLineSampleCount);
+  });
+  // Inspection Grid Size: the next Inspect (Grid) drag's points per side.
+  inspectGridSizeSlider.value = String(inspectGridSize);
+  inspectGridSizeReadout.textContent = String(inspectGridSize);
+  inspectGridSizeSlider.addEventListener("input", function () {
+    inspectGridSize = gridSizeOf(Number(inspectGridSizeSlider.value));
+    inspectGridSizeReadout.textContent = String(inspectGridSize);
+    updateInspectButtons();
   });
 
   // ---- Sound volume (mute button + settings slider) ----
@@ -6543,48 +6680,24 @@
   function drawHoverBody(spec, row, colorOverride) {
     var pal = ColorBlind.palette();
     var fill = colorOverride ? colorOverride.fill : (spec.isAnchored ? pal.anchoredFill : pal.bodyFill);
-    var stroke = colorOverride ? colorOverride.stroke : (spec.isAnchored ? pal.anchoredStroke : pal.bodyStroke);
-    hoverCtx.fillStyle = fill;
     if (spec.type === "circle") {
-      hoverCtx.strokeStyle = stroke;
-      hoverCtx.lineWidth = 2;
+      hoverCtx.fillStyle = fill;
       hoverCtx.beginPath();
       // Display floor only; the simulation used the real radius. A line's `half` is half-LENGTH, left alone.
       hoverCtx.arc(row.x, row.y, Math.max(row.half, MIN_DISPLAY_RADIUS), 0, Math.PI * 2);
       hoverCtx.fill();
-      hoverCtx.stroke();
     } else if (spec.type === "portal") {
       drawHoverPortal(spec, row, colorOverride);
     } else {
       var hx = Math.cos(row.angle) * row.half;
       var hy = Math.sin(row.angle) * row.half;
       hoverCtx.lineCap = "round";
-      if (colorOverride) {
-        // A stroked line has no fill to carry the hue: a wider black pass underneath, then the hue on top.
-        hoverCtx.strokeStyle = colorOverride.stroke;
-        hoverCtx.lineWidth = PhysicsEngine.LINE_THICKNESS + 2;
-        hoverCtx.beginPath();
-        hoverCtx.moveTo(row.x - hx, row.y - hy);
-        hoverCtx.lineTo(row.x + hx, row.y + hy);
-        hoverCtx.stroke();
-        hoverCtx.strokeStyle = colorOverride.fill;
-        hoverCtx.lineWidth = PhysicsEngine.LINE_THICKNESS;
-        hoverCtx.beginPath();
-        hoverCtx.moveTo(row.x - hx, row.y - hy);
-        hoverCtx.lineTo(row.x + hx, row.y + hy);
-        hoverCtx.stroke();
-      } else {
-        // The outline on the capsule's edge, as a circle's.
-        hoverCtx.lineWidth = PhysicsEngine.LINE_THICKNESS + 2;
-        hoverCtx.strokeStyle = stroke;
-        hoverCtx.beginPath();
-        hoverCtx.moveTo(row.x - hx, row.y - hy);
-        hoverCtx.lineTo(row.x + hx, row.y + hy);
-        hoverCtx.stroke();
-        hoverCtx.lineWidth = PhysicsEngine.LINE_THICKNESS - 2;
-        hoverCtx.strokeStyle = fill;
-        hoverCtx.stroke();
-      }
+      hoverCtx.strokeStyle = fill;
+      hoverCtx.lineWidth = PhysicsEngine.LINE_THICKNESS;
+      hoverCtx.beginPath();
+      hoverCtx.moveTo(row.x - hx, row.y - hy);
+      hoverCtx.lineTo(row.x + hx, row.y + hy);
+      hoverCtx.stroke();
     }
   }
 
@@ -6802,6 +6915,421 @@
     drawRunsLayered(runs, true);
   }
 
+  // ---- Relative plot (Shift+R): every inspected run's Output bodies as dots, zoomed to span 80% of the plot ----
+  var relativePlotEl = document.getElementById("relative-plot");
+  var relativeCanvas = document.getElementById("relative-canvas");
+  var relativePlotOn = false;
+  var RELATIVE_SPAN = 0.8;
+  var RELATIVE_DOT_RADIUS = 3.5;
+  // Grid lines every power of ten meters: a level closer than GRID_MIN_PX is skipped, and it reaches GRID_ALPHA at GRID_FULL_PX.
+  var GRID_MIN_PX = 6, GRID_FULL_PX = 300, GRID_ALPHA = 0.3;
+
+  function gridLevelAlpha(px) {
+    return GRID_ALPHA * clamp(Math.log(px / GRID_MIN_PX) / Math.log(GRID_FULL_PX / GRID_MIN_PX), 0, 1);
+  }
+
+  // Lines through the plot's center; each takes the alpha of the coarsest level it belongs to.
+  function drawRelativeGrid(ctx, width, height, scale) {
+    var pxPerMeter = scale * DEFAULT_SCALE / global.MeasuringTape.LENGTH_FACTOR;
+    var spacing = Math.pow(10, Math.ceil(Math.log10(GRID_MIN_PX / pxPerMeter))) * pxPerMeter;
+    var cx = width / 2, cy = height / 2, count = Math.floor(Math.max(cx, cy) / spacing);
+    ctx.lineWidth = 1;
+    for (var n = -count; n <= count; n++) {
+      var m = n, px = spacing;
+      while (m % 10 === 0 && px < GRID_FULL_PX) { m /= 10; px *= 10; }
+      ctx.strokeStyle = "rgba(255, 255, 255, " + gridLevelAlpha(px).toFixed(3) + ")";
+      var x = Math.round(cx + n * spacing) + 0.5, y = Math.round(cy + n * spacing) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(x, 0); ctx.lineTo(x, height);
+      ctx.moveTo(0, y); ctx.lineTo(width, y);
+      ctx.stroke();
+    }
+  }
+
+  // A cleared plot canvas at the device's pixel ratio, drawn in CSS pixels; null while it has no size.
+  function plotContext(plotCanvas) {
+    var width = plotCanvas.clientWidth, height = plotCanvas.clientHeight;
+    if (width <= 0 || height <= 0) return null;
+    var dpr = window.devicePixelRatio || 1;
+    var w = Math.round(width * dpr), h = Math.round(height * dpr);
+    if (plotCanvas.width !== w || plotCanvas.height !== h) { plotCanvas.width = w; plotCanvas.height = h; }
+    var ctx = plotCanvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    return { ctx: ctx, width: width, height: height };
+  }
+  function drawPlotMessage(ctx, width, height, text) {
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--text-dim").trim() || "#9399ad";
+    ctx.font = "12px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, width / 2, height / 2);
+  }
+
+  function drawRelativePlot(step) {
+    if (!relativePlotOn) return;
+    var plot = plotContext(relativeCanvas);
+    if (!plot) return;
+    var ctx = plot.ctx, width = plot.width, height = plot.height;
+    if (step === undefined) step = Math.floor(playbackStep);
+
+    // Offsets from the first mark keep the lower words, so deep zooms still spread out. A grid shows only its mesh.
+    var slots = PhysicsEngine.outputBodyIndices(scene.output), marks = [], dots = [], meshes = [], origin = null;
+    inspectedGroups.forEach(function (group) {
+      var grid = group.type === "grid", mesh = grid ? slots.map(function () { return []; }) : null;
+      group.points.forEach(function (entry, k) {
+        if (grid && !onGridMeshLine(group.cells[k], group.size)) return;
+        var row = inspectedRowAt(entry, step);
+        slots.forEach(function (i, n) {
+          if (!origin) origin = row[i];
+          var mark = { x: rowDelta(origin, row[i], "x"), y: rowDelta(origin, row[i], "y"), color: entry.color.fill };
+          marks.push(mark);
+          if (grid) mesh[n][group.cells[k]] = mark;
+          else dots.push(mark);
+        });
+      });
+      if (grid) meshes = meshes.concat(mesh.map(function (cells) { return { cells: cells, size: group.size }; }));
+    });
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    marks.forEach(function (d) {
+      if (d.x < minX) minX = d.x;
+      if (d.x > maxX) maxX = d.x;
+      if (d.y < minY) minY = d.y;
+      if (d.y > maxY) maxY = d.y;
+    });
+    var spanX = maxX - minX, spanY = maxY - minY;
+    // One mark, or all of them in one place: the preview's scale.
+    var scale = spanX > 0 || spanY > 0 ? RELATIVE_SPAN * Math.min(width / spanX, height / spanY) : hoverFit.scale * width / HOVER_VIEW_W;
+    drawRelativeGrid(ctx, width, height, scale);
+
+    if (!marks.length) {
+      drawPlotMessage(ctx, width, height, slots.length ? "Inspect two or more points" : "No Output object to plot");
+      return;
+    }
+    var midX = (minX + maxX) / 2, midY = (minY + maxY) / 2;
+    marks.forEach(function (d) {
+      d.px = width / 2 + (d.x - midX) * scale;
+      d.py = height / 2 + (d.y - midY) * scale;
+    });
+    // In reverse, so the first inspected group is on top; meshes under the dots.
+    for (var m = meshes.length - 1; m >= 0; m--) drawRelativeMesh(ctx, meshes[m]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = HOLLOW_UNDERLAY;
+    for (var k = dots.length - 1; k >= 0; k--) {
+      ctx.beginPath();
+      ctx.arc(dots[k].px, dots[k].py, RELATIVE_DOT_RADIUS, 0, 2 * Math.PI);
+      ctx.fillStyle = dots[k].color;
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  // A grid's mesh through every point along its lines; `mesh.cells` holds the plotted marks by grid cell. Each
+  // stretch between two points blends their colors.
+  var RELATIVE_MESH_WIDTH = 2;
+  function drawRelativeMesh(ctx, mesh) {
+    var cells = mesh.cells, n = mesh.size, segments = [];
+    for (var k = 0; k < n; k += (n - 1) / (INSPECT_GRID_MESH - 1)) {
+      for (var j = 0; j + 1 < n; j++) {
+        segments.push([cells[k * n + j], cells[k * n + j + 1]], [cells[j * n + k], cells[(j + 1) * n + k]]);
+      }
+    }
+    segments = segments.filter(function (s) { return s[0] && s[1]; });
+    ctx.lineCap = "round";
+    ctx.strokeStyle = HOLLOW_UNDERLAY;
+    ctx.lineWidth = RELATIVE_MESH_WIDTH + 2;
+    ctx.beginPath();
+    segments.forEach(function (s) { ctx.moveTo(s[0].px, s[0].py); ctx.lineTo(s[1].px, s[1].py); });
+    ctx.stroke();
+    ctx.lineWidth = RELATIVE_MESH_WIDTH;
+    segments.forEach(function (s) {
+      var blend = ctx.createLinearGradient(s[0].px, s[0].py, s[1].px, s[1].py);
+      blend.addColorStop(0, s[0].color);
+      blend.addColorStop(1, s[1].color);
+      ctx.strokeStyle = blend;
+      ctx.beginPath();
+      ctx.moveTo(s[0].px, s[0].py);
+      ctx.lineTo(s[1].px, s[1].py);
+      ctx.stroke();
+    });
+  }
+  new ResizeObserver(function () { drawRelativePlot(); }).observe(relativeCanvas);
+
+  // ---- Output surface (with the relative plot): each run's Output at the step as a height over its starting point ----
+  var surfacePlotEl = document.getElementById("surface-plot");
+  var surfaceCanvas = document.getElementById("surface-canvas");
+  // Floor from -1 to 1 with the start points over RELATIVE_SPAN of it; heights between SURFACE_LOW and
+  // SURFACE_LOW + RELATIVE_SPAN of SURFACE_HEIGHT.
+  var SURFACE_HEIGHT = 1.1, SURFACE_LOW = 0.1;
+  var surfaceView = { yaw: 0.5, pitch: 0.55 };
+  // Toward the light in view space (right, up, into the screen): from the viewer's upper left.
+  var SURFACE_LIGHT = [-0.35, 0.55, -0.75];
+
+  // An inspected run's Output at `step`, as the map shows it with Playback on.
+  function inspectedOutputValue(entry, step) {
+    if (scene.output.property === "lifespan") return Math.min(entry.lifespanValue, step + 1);
+    var last = entry.effectiveMaxStep - 1, s = Math.min(step, last);
+    var frame = { step: s, row: entry.trajectory[s], isFinal: s >= last };
+    if (isCountOutput || isTotalRotationOutput) {
+      var key = scene.output.property + ":" + scene.output.body;
+      if (entry.talliesKey !== key) {
+        entry.tallies = runTalliesAt(entry.worldPoint, entry.trajectory);
+        entry.talliesKey = key;
+      }
+      return tallyAtFrame(entry, frame);
+    }
+    return hoverOutputValue(frame.row, entry.wrapOverride, frame.isFinal);
+  }
+
+  // Delaunay triangles over [x, y] points (Bowyer-Watson) as index triples; none when the points lie on one line.
+  function delaunayTriangles(points) {
+    var n = points.length;
+    if (n < 3) return [];
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    points.forEach(function (q) {
+      minX = Math.min(minX, q[0]); maxX = Math.max(maxX, q[0]);
+      minY = Math.min(minY, q[1]); maxY = Math.max(maxY, q[1]);
+    });
+    var span = Math.max(maxX - minX, maxY - minY) || 1;
+    // A tiny fixed jitter keeps the four corners of a square off one shared circle.
+    var p = points.map(function (q, i) {
+      return [(q[0] - minX) / span + 1e-9 * Math.sin(i * 12.9898), (q[1] - minY) / span + 1e-9 * Math.cos(i * 78.233)];
+    });
+    p.push([-10, -10], [11, -10], [0.5, 20]);
+    function withCircle(a, b, c) {
+      var A = p[a], B = p[b], C = p[c];
+      var d = 2 * (A[0] * (B[1] - C[1]) + B[0] * (C[1] - A[1]) + C[0] * (A[1] - B[1]));
+      var a2 = A[0] * A[0] + A[1] * A[1], b2 = B[0] * B[0] + B[1] * B[1], c2 = C[0] * C[0] + C[1] * C[1];
+      var x = (a2 * (B[1] - C[1]) + b2 * (C[1] - A[1]) + c2 * (A[1] - B[1])) / d;
+      var y = (a2 * (C[0] - B[0]) + b2 * (A[0] - C[0]) + c2 * (B[0] - A[0])) / d;
+      return { v: [a, b, c], x: x, y: y, r2: (A[0] - x) * (A[0] - x) + (A[1] - y) * (A[1] - y), area: Math.abs(d) / 4 };
+    }
+    var tris = [withCircle(n, n + 1, n + 2)];
+    p.slice(0, n).forEach(function (q, i) {
+      var open = {}, kept = [];
+      tris.forEach(function (t) {
+        var dx = q[0] - t.x, dy = q[1] - t.y;
+        if (!(dx * dx + dy * dy < t.r2)) { kept.push(t); return; }
+        [[t.v[0], t.v[1]], [t.v[1], t.v[2]], [t.v[2], t.v[0]]].forEach(function (e) {
+          var key = Math.min(e[0], e[1]) + "," + Math.max(e[0], e[1]);
+          open[key] = open[key] ? null : e;
+        });
+      });
+      Object.keys(open).forEach(function (key) { if (open[key]) kept.push(withCircle(open[key][0], open[key][1], i)); });
+      tris = kept;
+    });
+    return tris.filter(function (t) { return t.v[0] < n && t.v[1] < n && t.v[2] < n && t.area > 1e-6; }).map(function (t) { return t.v; });
+  }
+
+  // The inspected set's floor positions and faces (entry indices): a grid's own squares, Delaunay triangles
+  // over the other points. A group with no point on a face is a strand, drawn as a line through its points.
+  var surfaceMeshCache = null;
+  function surfaceMesh() {
+    var entries = [];
+    inspectedGroups.forEach(function (group) { entries = entries.concat(group.points); });
+    if (surfaceMeshCache && sameEntries(surfaceMeshCache.entries, entries)) return surfaceMeshCache;
+    var origin = entries.length ? entries[0].worldPoint : null;
+    var floor = entries.map(function (entry) {
+      return [worldPointDelta(origin, entry.worldPoint, "x"), worldPointDelta(origin, entry.worldPoint, "y")];
+    });
+    var faces = [], loose = [], others = [], first = 0;
+    inspectedGroups.forEach(function (group) {
+      var indices = group.points.map(function (entry, k) { return first + k; });
+      first += indices.length;
+      if (group.type !== "grid") {
+        others.push(indices);
+        loose = loose.concat(indices);
+        return;
+      }
+      var at = {}, n = group.size;
+      group.cells.forEach(function (cell, k) { at[cell] = indices[k]; });
+      for (var r = 0; r + 1 < n; r++) {
+        for (var c = 0; c + 1 < n; c++) {
+          var square = [at[r * n + c], at[r * n + c + 1], at[(r + 1) * n + c + 1], at[(r + 1) * n + c]];
+          if (square.every(function (i) { return i !== undefined; })) faces.push(square);
+        }
+      }
+    });
+    delaunayTriangles(loose.map(function (i) { return floor[i]; })).forEach(function (t) {
+      faces.push(t.map(function (k) { return loose[k]; }));
+    });
+    var onFace = {};
+    faces.forEach(function (face) { face.forEach(function (i) { onFace[i] = true; }); });
+    var strands = others.filter(function (indices) { return !indices.some(function (i) { return onFace[i]; }); });
+
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    floor.forEach(function (q) {
+      minX = Math.min(minX, q[0]); maxX = Math.max(maxX, q[0]);
+      minY = Math.min(minY, q[1]); maxY = Math.max(maxY, q[1]);
+    });
+    var span = Math.max(maxX - minX, maxY - minY), fit = span > 0 ? 2 * RELATIVE_SPAN / span : 0;
+    floor = floor.map(function (q) { return [(q[0] - (minX + maxX) / 2) * fit, (q[1] - (minY + maxY) / 2) * fit]; });
+    surfaceMeshCache = { entries: entries, floor: floor, faces: faces, strands: strands };
+    return surfaceMeshCache;
+  }
+
+  function drawSurfacePlot(step) {
+    if (!relativePlotOn) return;
+    var plot = plotContext(surfaceCanvas);
+    if (!plot) return;
+    var ctx = plot.ctx, width = plot.width, height = plot.height;
+    if (step === undefined) step = Math.floor(playbackStep);
+    var mesh = surfaceMesh();
+    if (!mesh.entries.length) {
+      drawPlotMessage(ctx, width, height, "Inspect a few points");
+      return;
+    }
+
+    // Heights on the map's color scale, so a wrapping Output wraps here as well.
+    var t = mesh.entries.map(function (entry) { return outputColorT(inspectedOutputValue(entry, step)); });
+    var shown = t.filter(isFinite);
+    // A wrapping Output is cut open at the widest gap between values, so a cluster across the seam stays in one piece.
+    if (isCircularOutput && shown.length) {
+      var sorted = shown.slice().sort(function (a, b) { return a - b; });
+      var cut = sorted[0], widest = sorted[0] + 1 - sorted[sorted.length - 1];
+      for (var g = 1; g < sorted.length; g++) {
+        if (sorted[g] - sorted[g - 1] > widest) { widest = sorted[g] - sorted[g - 1]; cut = sorted[g]; }
+      }
+      t = t.map(function (v) { return v < cut ? v + 1 : v; });
+      shown = t.filter(isFinite);
+    }
+    var minV = Math.min.apply(null, shown), maxV = Math.max.apply(null, shown);
+
+    // Orthographic: the floor turned by yaw (map up is away at yaw 0), then tipped back by pitch. The scale
+    // fits the floor's corner circle, so turning never rescales.
+    var cosYaw = Math.cos(surfaceView.yaw), sinYaw = Math.sin(surfaceView.yaw);
+    var cosPitch = Math.cos(surfaceView.pitch), sinPitch = Math.sin(surfaceView.pitch);
+    var scale = 0.92 * Math.min(width / (2 * Math.SQRT2), height / (SURFACE_HEIGHT * cosPitch + 2 * Math.SQRT2 * sinPitch));
+    var originY = height / 2 + scale * SURFACE_HEIGHT * cosPitch / 2;
+    // View space: right, up, into the screen; then screen pixels.
+    function view(u, v, z) {
+      var d = u * sinYaw + v * cosYaw;
+      return [u * cosYaw - v * sinYaw, z * cosPitch + d * sinPitch, d * cosPitch - z * sinPitch];
+    }
+    function screen(p) { return [width / 2 + scale * p[0], originY - scale * p[1]]; }
+    function polygon(points) {
+      ctx.beginPath();
+      points.forEach(function (q, k) { if (k) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); });
+      ctx.closePath();
+    }
+    function shade(color, alpha) {
+      ctx.fillStyle = ctx.strokeStyle = color;
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = ctx.strokeStyle = "rgba(0, 0, 0, " + alpha.toFixed(3) + ")";
+      ctx.fill();
+      ctx.stroke();
+    }
+    function colorAt(value) { return hoverOutputColor(value % 1); }
+
+    var corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    ctx.lineWidth = 1;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.04)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
+    polygon(corners.map(function (c) { return screen(view(c[0], c[1], 0)); }));
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255, 255, 255, 0.025)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
+    corners.forEach(function (a, k) {
+      var b = corners[(k + 1) % 4];
+      // A back wall: its outward side points away from the viewer.
+      if (view((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 0)[2] <= 0) return;
+      polygon([view(a[0], a[1], 0), view(b[0], b[1], 0), view(b[0], b[1], SURFACE_HEIGHT), view(a[0], a[1], SURFACE_HEIGHT)].map(screen));
+      ctx.fill();
+      ctx.stroke();
+    });
+
+    var points = mesh.floor.map(function (q, i) {
+      if (!isFinite(t[i])) return null;
+      var z = SURFACE_HEIGHT * (maxV > minV ? SURFACE_LOW + RELATIVE_SPAN * (t[i] - minV) / (maxV - minV) : 0.5);
+      return view(q[0], q[1], z);
+    });
+    var light = Math.hypot(SURFACE_LIGHT[0], SURFACE_LIGHT[1], SURFACE_LIGHT[2]);
+    var faces = mesh.faces.filter(function (face) { return face.every(function (i) { return points[i]; }); }).map(function (face) {
+      var at = face.map(function (i) { return points[i]; }), last = at.length - 1, value = 0, depth = 0;
+      face.forEach(function (i, k) { value += t[i]; depth += at[k][2]; });
+      var a = [0, 1, 2].map(function (k) { return at[2][k] - at[0][k]; });
+      var b = [0, 1, 2].map(function (k) { return at[last][k] - at[1][k]; });
+      var normal = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      var length = Math.hypot(normal[0], normal[1], normal[2]) || 1, facing = normal[2] > 0 ? -1 : 1;
+      var lit = facing * (normal[0] * SURFACE_LIGHT[0] + normal[1] * SURFACE_LIGHT[1] + normal[2] * SURFACE_LIGHT[2]) / (length * light);
+      return { at: at.map(screen), value: value / face.length, depth: depth / face.length, dark: 0.6 * (1 - Math.max(0, lit)) };
+    });
+    // Far faces first; each in the map's color for its value, darker the more it turns from the light.
+    faces.sort(function (a, b) { return b.depth - a.depth; });
+    ctx.lineWidth = 0.6;
+    ctx.lineJoin = "round";
+    faces.forEach(function (face) {
+      polygon(face.at);
+      shade(colorAt(face.value), face.dark);
+    });
+
+    // A strand stands on stems from the floor.
+    mesh.strands.forEach(function (indices) {
+      var on = indices.filter(function (i) { return points[i]; });
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
+      ctx.beginPath();
+      on.forEach(function (i) {
+        var top = screen(points[i]), base = screen(view(mesh.floor[i][0], mesh.floor[i][1], 0));
+        ctx.moveTo(base[0], base[1]);
+        ctx.lineTo(top[0], top[1]);
+      });
+      ctx.stroke();
+      ctx.lineWidth = 2;
+      ctx.lineCap = "round";
+      for (var k = 0; k + 1 < on.length; k++) {
+        var from = screen(points[on[k]]), to = screen(points[on[k + 1]]);
+        ctx.strokeStyle = colorAt((t[on[k]] + t[on[k + 1]]) / 2);
+        ctx.beginPath();
+        ctx.moveTo(from[0], from[1]);
+        ctx.lineTo(to[0], to[1]);
+        ctx.stroke();
+      }
+      on.forEach(function (i) {
+        var at = screen(points[i]);
+        ctx.fillStyle = colorAt(t[i]);
+        ctx.beginPath();
+        ctx.arc(at[0], at[1], 2.5, 0, 2 * Math.PI);
+        ctx.fill();
+      });
+    });
+  }
+  new ResizeObserver(function () { drawSurfacePlot(); }).observe(surfaceCanvas);
+
+  // Dragging turns the plot around its upright axis and tips it toward or away from the viewer.
+  surfaceCanvas.addEventListener("pointerdown", function (e) {
+    var startX = e.clientX, startY = e.clientY, yaw = surfaceView.yaw, pitch = surfaceView.pitch;
+    surfaceCanvas.setPointerCapture(e.pointerId);
+    function move(ev) {
+      surfaceView.yaw = yaw + (ev.clientX - startX) * 0.01;
+      surfaceView.pitch = clamp(pitch + (ev.clientY - startY) * 0.01, 0.1, 1.5);
+      drawSurfacePlot();
+    }
+    function end() {
+      surfaceCanvas.removeEventListener("pointermove", move);
+      surfaceCanvas.removeEventListener("pointerup", end);
+      surfaceCanvas.removeEventListener("pointercancel", end);
+    }
+    surfaceCanvas.addEventListener("pointermove", move);
+    surfaceCanvas.addEventListener("pointerup", end);
+    surfaceCanvas.addEventListener("pointercancel", end);
+  });
+
+  // Inspect (Grid) and its size setting show only with the plots.
+  global.FractalGrid.toggleRelativePlot = function () {
+    relativePlotOn = !relativePlotOn;
+    relativePlotEl.hidden = !relativePlotOn;
+    surfacePlotEl.hidden = !relativePlotOn;
+    btnInspectGrid.hidden = !relativePlotOn;
+    inspectGridSizeField.hidden = !relativePlotOn;
+    if (!relativePlotOn && inspectArmMode === "grid") disarmInspect();
+    if (relativePlotOn && !inspectMenu.isOpen()) setInspectOpen(true);
+    drawRelativePlot();
+    drawSurfacePlot();
+  };
+
   // The wrap boundary (PhysicsEngine.step), so a wrap reads as wrapped; a no-op without a locked frame.
   function drawFrameBoundary() {
     if (!scene.frameWidth || !scene.frameHeight) return;
@@ -6948,6 +7476,8 @@
     // step, not the capped hoveredStep: an inspected point keeps playing after the hovered scene froze.
     drawInspectedAtStep(step);
     drawHoverBasins();
+    drawRelativePlot(step);
+    drawSurfacePlot(step);
 
     if (inspectedGroups.length > 0) {
       hoverCanvas.style.backgroundColor = "";
@@ -10776,6 +11306,7 @@
   function describeInspectGroup(group) {
     if (group.type === "point") return { type: "point", a: group.points[0].worldPoint, places: group.places };
     if (group.type === "line") return { type: "line", a: group.startWorld, b: group.endWorld, count: group.sampleCount, places: group.places };
+    if (group.type === "grid") return { type: "grid", a: group.startWorld, b: group.endWorld, size: group.size, places: group.places };
     return { type: "contour", a: group.startWorld, b: group.endWorld, points: group.contourPoints, places: group.places };
   }
 
@@ -10791,6 +11322,7 @@
     if (!pendingInspect.length) pendingInspect = null;
     if (next.type === "point") lockPointAt(next.a, next.places, next);
     else if (next.type === "line") lockLineOfPoints(next.a, next.b, next.count, next.places, next);
+    else if (next.type === "grid") lockGridOfPoints(next.a, next.b, next.size, next.places, next);
     else lockContourOfPoints(next.points, next.places, next);
     if (pendingInspect) return;
     if (linkCapToast === "owed") toastInspectFull(false, next);
@@ -10864,6 +11396,7 @@
         b: group.b || null,
         places: group.places,
         count: clamp(group.count || 0, 2, INSPECT_LINE_SAMPLE_MAX),
+        size: gridSizeOf(group.size || 0),
         points: group.points || null,
       };
     });

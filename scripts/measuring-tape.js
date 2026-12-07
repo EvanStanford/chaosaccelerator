@@ -210,6 +210,7 @@
     .observe(gridView, { attributes: true, attributeFilter: ["hidden"] });
 
   global.MeasuringTape = {
+    LENGTH_FACTOR: LENGTH_FACTOR,
     toggle: function () { setActive(!active); },
     stop: function () { setActive(false); },
     isActive: function () { return active; },

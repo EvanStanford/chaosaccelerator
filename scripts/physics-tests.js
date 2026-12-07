@@ -6716,10 +6716,15 @@
       var oldOk = old.inspect.length === 3 && oldAt(old.inspect[0].a, 0.0115, 0.0075) && oldAt(old.inspect[1].a, -0.2875, -0.1018) &&
         oldAt(old.inspect[1].b, 0.2973, 0.143) && old.inspect[1].count === 30 && oldAt(old.inspect[2].a, 1e-7, -2.5e-8) &&
         old.inspect.every(function (group) { return group.places === ShareUrl.centerDecimals(oldScale); });
+      // A grid is its box's two corners.
+      var gridState = ShareUrl.decode("#map/v:1.0,body:ci:0:0:0:30,ctrx:-14.318359,ctry:57.44,zoom:3.2,insp:g:-.25:-.1:.3:.15:9");
+      var grid = gridState.view.inspect[0], again = ShareUrl.decode(ShareUrl.encode(gridState)).view.inspect[0];
+      var gridOk = grid.type === "grid" && grid.size === 9 && oldAt(grid.a, -0.25, -0.1) && oldAt(grid.b, 0.3, 0.15) && again.type === "grid" && again.size === 9 &&
+        again.a.x === grid.a.x && again.a.xLo === grid.a.xLo && again.b.y === grid.b.y && again.b.yLo === grid.b.yLo;
       return {
-        pass: worst <= 1e-6 && wrongPlaces === 0 && unstable === 0 && oldOk,
+        pass: worst <= 1e-6 && wrongPlaces === 0 && unstable === 0 && oldOk && gridOk,
         detail: "worst of 300 points: " + worst.toExponential(2) + " of its own pixel (" + worstAt + "); places wrong " + wrongPlaces +
-          "; re-encoded differently " + unstable + "; links from before places read as they did=" + oldOk,
+          "; re-encoded differently " + unstable + "; links from before places read as they did=" + oldOk + "; grid round trip=" + gridOk,
       };
     }
   );

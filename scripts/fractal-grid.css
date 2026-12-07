@@ -322,25 +322,32 @@ button:hover { background: var(--accent-hover); }
 button.secondary:hover { background: var(--bg-input); }
 /* Inspect Line/Contour idle: outlined like .tool-btn. Not .secondary, whose padding would resize the button as it arms. */
 #btn-inspect-line,
-#btn-inspect-contour {
+#btn-inspect-contour,
+#btn-inspect-grid {
   background: transparent;
   border-color: var(--border);
   color: var(--text);
 }
 #btn-inspect-line:hover,
-#btn-inspect-contour:hover {
+#btn-inspect-contour:hover,
+#btn-inspect-grid:hover {
   background: var(--bg-input);
 }
 /* Armed: blue, like .tool-btn.active. ID plus class so this outranks the idle rule on specificity, not source order. */
 #btn-inspect-line.inspect-armed,
-#btn-inspect-contour.inspect-armed {
+#btn-inspect-contour.inspect-armed,
+#btn-inspect-grid.inspect-armed {
   background: var(--accent);
   border-color: var(--accent);
   color: white;
 }
 #btn-inspect-line.inspect-armed:hover,
-#btn-inspect-contour.inspect-armed:hover {
+#btn-inspect-contour.inspect-armed:hover,
+#btn-inspect-grid.inspect-armed:hover {
   background: var(--accent-hover);
+}
+#inspect-arm-row {
+  flex-wrap: wrap;
 }
 
 #grid-view .field-row {
@@ -585,6 +592,27 @@ input[type="range"] {
   width: 100%;
   height: auto;
   aspect-ratio: 280 / 200;
+}
+
+/* Shift+R: the inspected Outputs relative to each other, then as a surface over their start points, under the preview. */
+#relative-plot,
+#surface-plot {
+  margin-top: 8px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #0c0d11;
+}
+#relative-canvas,
+#surface-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 280 / 200;
+}
+#surface-canvas {
+  cursor: grab;
+  touch-action: none;
 }
 
 #hover-empty-state {

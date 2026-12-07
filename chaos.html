@@ -8,20 +8,20 @@
 <meta name="theme-color" content="#14161c">
 <title>Chaos Accelerator</title>
 <!-- Both views share this document so transition.js can show them at once. -->
-<link rel="stylesheet" href="scripts/physics.css?v=m267">
-<link rel="stylesheet" href="scripts/fractal-grid.css?v=m267">
-<link rel="stylesheet" href="scripts/app-shell.css?v=m267">
-<link rel="stylesheet" href="scripts/fractal-stats.css?v=m267">
-<link rel="stylesheet" href="scripts/responsive-layout.css?v=m267">
+<link rel="stylesheet" href="scripts/physics.css?v=m274">
+<link rel="stylesheet" href="scripts/fractal-grid.css?v=m274">
+<link rel="stylesheet" href="scripts/app-shell.css?v=m274">
+<link rel="stylesheet" href="scripts/fractal-stats.css?v=m274">
+<link rel="stylesheet" href="scripts/responsive-layout.css?v=m274">
 <!-- mobile.css after the app sheets: it must win their cascade without !important. -->
-<link rel="stylesheet" href="scripts/mobile.css?v=m267">
-<link rel="stylesheet" href="scripts/eighties-app.css?v=m267">
-<link rel="stylesheet" href="scripts/color-blind.css?v=m267">
-<link rel="preload" href="assets/fonts/saira-latin.woff2?v=m267" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="scripts/mobile.css?v=m274">
+<link rel="stylesheet" href="scripts/eighties-app.css?v=m274">
+<link rel="stylesheet" href="scripts/color-blind.css?v=m274">
+<link rel="preload" href="assets/fonts/saira-latin.woff2?v=m274" as="font" type="font/woff2" crossorigin>
 <!-- In <head> on purpose: both views measure their canvas area as they start. -->
-<script src="scripts/layout-mode.js?v=m267"></script>
-<script src="scripts/app-mode.js?v=m267"></script>
-<script src="scripts/color-blind.js?v=m267"></script>
+<script src="scripts/layout-mode.js?v=m274"></script>
+<script src="scripts/app-mode.js?v=m274"></script>
+<script src="scripts/color-blind.js?v=m274"></script>
 <!-- A #map/ link should open on the map: hide the editor (still laid out) until transition.js picks the view. -->
 <script>
   if (/^#map\//.test(location.hash)) document.documentElement.classList.add("opening-map");
@@ -250,6 +250,12 @@
                   <canvas id="hover-canvas" width="280" height="200"></canvas>
                   <div id="hover-empty-state">Hover over the map to inspect a point.</div>
                 </div>
+                <div id="relative-plot" hidden>
+                  <canvas id="relative-canvas" width="280" height="200"></canvas>
+                </div>
+                <div id="surface-plot" hidden>
+                  <canvas id="surface-canvas" width="280" height="200"></canvas>
+                </div>
                 <div class="playback-controls" id="hover-playback-controls">
                   <button id="hover-play-pause" class="icon-button" type="button" aria-label="Play" disabled><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 5.14v13.72a.6.6 0 0 0 .92.5l10.55-6.86a.6.6 0 0 0 0-1L8.92 4.64a.6.6 0 0 0-.92.5z"></path></svg></button>
                   <button id="hover-mute" class="icon-button" type="button" aria-label="Mute">
@@ -284,6 +290,7 @@
                   <button id="btn-inspect-point">Inspect (Point)</button>
                   <button id="btn-inspect-line">Inspect (Line)</button>
                   <button id="btn-inspect-contour">Inspect (Contour)</button>
+                  <button id="btn-inspect-grid" hidden>Inspect (Grid)</button>
                 </div>
                 <p class="section-label">Add superlatives from current view window:</p>
                 <div class="tool-grid">
@@ -442,6 +449,10 @@
                   <label class="field">
                     <span>Inspection Line Sample Count: <b id="inspect-line-sample-count-readout">29</b></span>
                     <input type="range" id="inspect-line-sample-count-slider" min="5" max="60" value="29">
+                  </label>
+                  <label class="field" id="inspect-grid-size-field" hidden>
+                    <span>Inspection Grid Size: <b id="inspect-grid-size-readout">17</b></span>
+                    <input type="range" id="inspect-grid-size-slider" min="5" max="49" step="4" value="17">
                   </label>
                   <label class="toggle-field" id="movie-friction-field">
                     <span>Allow friction % to change in movies</span>
@@ -810,28 +821,28 @@
 
 </div>
 
-<script src="scripts/app-message.js?v=m267"></script>
-<script src="scripts/app-tips.js?v=m267"></script>
-<script src="scripts/color-blind-setting.js?v=m267"></script>
-<script src="scripts/physics-engine.js?v=m267"></script>
-<script src="scripts/physics-coords.js?v=m267"></script>
-<script src="scripts/share-url.js?v=m267"></script>
-<script src="scripts/movie-path.js?v=m267"></script>
-<script src="scripts/movie-store.js?v=m267"></script>
-<script src="scripts/save-file.js?v=m267"></script>
-<script src="scripts/physics-sound.js?v=m267"></script>
-<script src="scripts/physics-hinge-geometry.js?v=m267"></script>
-<script src="scripts/physics-df.js?v=m267"></script>
-<script src="scripts/physics-gpu.js?v=m267"></script>
-<script src="scripts/physics-gpu-df.js?v=m267"></script>
-<script src="scripts/physics-grid-codegen.js?v=m267"></script>
-<script src="scripts/physics-ui.js?v=m267"></script>
-<script src="scripts/fractal-stats.js?v=m267"></script>
-<script src="scripts/fractal-stats-panel.js?v=m267"></script>
-<script src="scripts/fractal-grid.js?v=m267"></script>
-<script src="scripts/measuring-tape.js?v=m267"></script>
-<script src="scripts/keyboard-shortcuts.js?v=m267"></script>
-<script src="scripts/back-link.js?v=m267"></script>
-<script src="scripts/transition.js?v=m267"></script>
+<script src="scripts/app-message.js?v=m274"></script>
+<script src="scripts/app-tips.js?v=m274"></script>
+<script src="scripts/color-blind-setting.js?v=m274"></script>
+<script src="scripts/physics-engine.js?v=m274"></script>
+<script src="scripts/physics-coords.js?v=m274"></script>
+<script src="scripts/share-url.js?v=m274"></script>
+<script src="scripts/movie-path.js?v=m274"></script>
+<script src="scripts/movie-store.js?v=m274"></script>
+<script src="scripts/save-file.js?v=m274"></script>
+<script src="scripts/physics-sound.js?v=m274"></script>
+<script src="scripts/physics-hinge-geometry.js?v=m274"></script>
+<script src="scripts/physics-df.js?v=m274"></script>
+<script src="scripts/physics-gpu.js?v=m274"></script>
+<script src="scripts/physics-gpu-df.js?v=m274"></script>
+<script src="scripts/physics-grid-codegen.js?v=m274"></script>
+<script src="scripts/physics-ui.js?v=m274"></script>
+<script src="scripts/fractal-stats.js?v=m274"></script>
+<script src="scripts/fractal-stats-panel.js?v=m274"></script>
+<script src="scripts/fractal-grid.js?v=m274"></script>
+<script src="scripts/measuring-tape.js?v=m274"></script>
+<script src="scripts/keyboard-shortcuts.js?v=m274"></script>
+<script src="scripts/back-link.js?v=m274"></script>
+<script src="scripts/transition.js?v=m274"></script>
 </body>
 </html>

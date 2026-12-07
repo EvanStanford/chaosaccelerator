@@ -553,6 +553,8 @@ html.layout-mobile-landscape #grid-dock-sheet {
 }
 #grid-dock-sheet #inspect-arm-row { order: 1; }
 #grid-dock-sheet #hover-preview { order: 2; }
+#grid-dock-sheet #relative-plot,
+#grid-dock-sheet #surface-plot { order: 2; margin-top: 0; }
 #grid-dock-sheet #hover-playback-controls { order: 3; margin-top: 0; }
 #grid-dock-sheet #hover-readout { order: 4; margin: 0; }
 #grid-dock-sheet #inspect-progress { order: 4; margin: 0; }
@@ -563,7 +565,9 @@ html.layout-mobile-landscape #grid-dock-sheet {
 #grid-dock-sheet #inspect-list:empty { display: none; }
 #grid-dock-sheet #separation-details { order: 4; margin-top: 0; }
 #grid-dock-sheet #separation-details[open] { margin-top: 20px; }
-#grid-dock-sheet #hover-preview {
+#grid-dock-sheet #hover-preview,
+#grid-dock-sheet #relative-plot,
+#grid-dock-sheet #surface-plot {
   width: min(100%, 230px);
   align-self: center;
 }

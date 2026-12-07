@@ -256,10 +256,19 @@
       global.MeasuringTape.stop();
       return;
     }
-    if (e.shiftKey || document.querySelector(".app-dialog-backdrop") || !$("transition-layer").hidden) return;
+    if (document.querySelector(".app-dialog-backdrop") || !$("transition-layer").hidden) return;
     if (!global.AppShell) return;
+    var onGrid = global.AppShell.currentView() === "grid";
+    if (e.shiftKey) {
+      // Hidden: in no list and without a label.
+      if (onGrid && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        global.FractalGrid.toggleRelativePlot();
+      }
+      return;
+    }
     var key = e.key === " " ? "k" : e.key.toLowerCase();
-    var list = global.AppShell.currentView() === "grid" ? GRID : EDITOR;
+    var list = onGrid ? GRID : EDITOR;
     var match = null;
     for (var i = 0; i < list.length; i++) if (list[i].key === key && list[i].run) match = list[i];
     if (!match) return;

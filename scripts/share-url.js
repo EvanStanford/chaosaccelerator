@@ -422,6 +422,7 @@
     var text;
     if (group.type === "point") text = "p:" + at(group.a);
     else if (group.type === "line") text = "l:" + at(group.a) + ":" + at(group.b) + ":" + group.count;
+    else if (group.type === "grid") text = "g:" + at(group.a) + ":" + at(group.b) + ":" + group.size;
     else text = "c:" + group.points.map(at).join(":");
     return places === frame.places ? text : text + ":" + places;
   }
@@ -429,9 +430,9 @@
     var parts = text.split(":"), what = "insp";
     // A contour is its points, x and y each, with places as an odd one out.
     var length = parts[0] === "p" ? 3 : parts[0] === "c" ? parts.length - (parts.length % 2 === 0 ? 1 : 0) : 6;
-    if ((parts[0] !== "p" && parts[0] !== "l" && parts[0] !== "c") || (parts.length !== length && parts.length !== length + 1) ||
+    if ((parts[0] !== "p" && parts[0] !== "l" && parts[0] !== "g" && parts[0] !== "c") || (parts.length !== length && parts.length !== length + 1) ||
       (parts[0] === "c" && length < 5)) {
-      throw new Error("insp has an entry that is not a point, line or contour");
+      throw new Error("insp has an entry that is not a point, line, grid or contour");
     }
     function at(i) {
       var x = offsetPoint(parts[i], frame.x, frame.xLo, frame.scale, what), y = offsetPoint(parts[i + 1], frame.y, frame.yLo, frame.scale, what);
@@ -439,6 +440,7 @@
     }
     var places = parts.length > length ? Math.min(45, parseIndex(parts[length], "insp's places")) : frame.places;
     if (parts[0] === "p") return { type: "point", a: at(1), places: places };
+    if (parts[0] === "g") return { type: "grid", a: at(1), b: at(3), size: parseIndex(parts[5], "insp's grid size"), places: places };
     if (parts[0] === "c") {
       var points = [];
       for (var i = 1; i < length; i += 2) points.push(at(i));
