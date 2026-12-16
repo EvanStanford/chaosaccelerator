@@ -1,6 +1,6 @@
 // CPAL-1.0 License. See chaosaccelerator.com/license.html
 
-// Sound effects: a bounce clave tick, a sticky-edge palm-muted pluck, a portal shimmer and a speed hum, synthesized with Web Audio
+// Sound effects: a bounce clave tick, a sticky-edge palm-muted pluck and a portal shimmer, synthesized with Web Audio
 // oscillators so every voice can be pitched exactly. Shared by physics-ui.js and fractal-grid.js.
 (function (global) {
   "use strict";
@@ -177,81 +177,14 @@
     if (c) warpVoice(c, c.currentTime, freq, masterGain);
   }
 
-  // ---- Speed hum: held notes whose loudness is set from outside, each a soft sawtooth pair a few cents apart
-  var HUM_LEVEL = 0.12;
-  var HUM_SMOOTH_S = 0.04;
-  // With no update for this long a note fades out, so pausing or scrubbing goes quiet on its own.
-  var HUM_HOLD_S = 0.3;
-  // C3, G3, E4: low note first.
-  function humFrequencies() {
-    return [48, 55, 64].map(midiToFreq);
-  }
-  function humVoices(c, freqs, out) {
-    var n = 16, real = new Float32Array(n), imag = new Float32Array(n);
-    for (var k = 1; k < n; k++) imag[k] = 1 / Math.pow(k, 1.5);
-    var wave = c.createPeriodicWave(real, imag), oscs = [];
-    var gains = freqs.map(function (freq) {
-      var gain = c.createGain(), lp = c.createBiquadFilter();
-      gain.gain.value = 0;
-      lp.type = "lowpass";
-      lp.frequency.value = freq * 6;
-      lp.connect(gain);
-      gain.connect(out);
-      [-4, 4].forEach(function (cents) {
-        var osc = c.createOscillator();
-        osc.setPeriodicWave(wave);
-        osc.frequency.value = freq;
-        osc.detune.value = cents;
-        osc.connect(lp);
-        osc.start();
-        oscs.push(osc);
-      });
-      return gain;
-    });
-    return {
-      set: function (levels, when) {
-        gains.forEach(function (gain, i) {
-          gain.gain.cancelScheduledValues(when);
-          gain.gain.setTargetAtTime(HUM_LEVEL * levels[i], when, HUM_SMOOTH_S);
-          gain.gain.setTargetAtTime(0, when + HUM_HOLD_S, HUM_SMOOTH_S * 3);
-        });
-      },
-      stop: function () {
-        var when = c.currentTime;
-        gains.forEach(function (gain) {
-          gain.gain.cancelScheduledValues(when);
-          gain.gain.setTargetAtTime(0, when, HUM_SMOOTH_S);
-        });
-        oscs.forEach(function (osc) { osc.stop(when + 0.3); });
-      },
-    };
-  }
-  var liveHum = null, liveHumKey = "";
-  function playHum(freqs, levels) {
-    var c = startVoice();
-    if (!c) return;
-    var key = freqs.join(" ");
-    if (!liveHum || liveHumKey !== key) {
-      if (liveHum) liveHum.stop();
-      liveHum = humVoices(c, freqs, masterGain);
-      liveHumKey = key;
-    }
-    liveHum.set(levels, c.currentTime);
-  }
-
   // The same voices in another context (a movie's), at full volume through a limiter of their own.
   function track(c, destination) {
     var out = limitedOutput(c, destination);
     out.gain.value = MASTER_GAIN_CEILING;
-    var hum = null;
     return {
       bounce: function (freq, when) { bounceVoice(c, when, freq, out); },
       edge: function (freq, when) { edgeVoice(c, when, freq, out); },
       warp: function (freq, when) { warpVoice(c, when, freq, out); },
-      hum: function (freqs, levels, when) {
-        if (!hum) hum = humVoices(c, freqs, out);
-        hum.set(levels, when);
-      },
     };
   }
 
@@ -260,8 +193,6 @@
     playBounce: playBounce,
     playEdge: playEdge,
     playWarp: playWarp,
-    humFrequencies: humFrequencies,
-    playHum: playHum,
     track: track,
     setVolume: setVolume,
     getVolume: getVolume,

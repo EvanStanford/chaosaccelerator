@@ -7609,52 +7609,6 @@
     });
   }
 
-  // ---- Speed hum: one run with three moving bodies holds three notes, each as loud as its body is fast ----
-  // The largest body (by mass) gets the low note; equal ones go in body order. Loudness rises from silent at
-  // HUM_QUIET of the run's fast speed (HUM_FAST_PERCENTILE of every step of the three) to full at that speed.
-  var HUM_QUIET = 0.2;
-  var HUM_FAST_PERCENTILE = 0.9;
-  var humCache = new WeakMap();
-  function speedHum(entry) {
-    var moving = scene.bodies.map(function (body, i) { return i; }).filter(function (i) { return !scene.bodies[i].isAnchored; });
-    var rows = entry.trajectory, last = Math.min(entry.effectiveMaxStep, rows.length) - 1;
-    if (moving.length !== 3 || last < 1) return null;
-    var cached = humCache.get(entry);
-    if (cached && cached.rows === rows) return cached.hum;
-    var order = moving.slice().sort(function (a, b) { return (scene.bodies[b].mass || 0) - (scene.bodies[a].mass || 0) || a - b; });
-    // Per body, its move over each step; a jump (portal, wrapped edge) keeps the step before's.
-    var speeds = order.map(function (i) {
-      var out = new Float32Array(last);
-      for (var s = 0; s < last; s++) {
-        out[s] = s > 0 && jumpsAfter(rows, s, i) ? out[s - 1] : Math.hypot(rows[s + 1][i].x - rows[s][i].x, rows[s + 1][i].y - rows[s][i].y);
-      }
-      return out;
-    });
-    var all = [];
-    speeds.forEach(function (list) { for (var s = 0; s < list.length; s++) all.push(list[s]); });
-    all.sort(function (a, b) { return a - b; });
-    var fast = all[Math.floor(HUM_FAST_PERCENTILE * (all.length - 1))], quiet = HUM_QUIET * fast;
-    var hum = {
-      freqs: PhysicsSound.humFrequencies(),
-      // Loudness 0-1 per note at `step`.
-      levelsAt: function (step) {
-        var s = clamp(Math.floor(step), 0, last - 1);
-        return speeds.map(function (list) {
-          var t = fast > quiet ? clamp((list[s] - quiet) / (fast - quiet), 0, 1) : 0;
-          return t * t * (3 - 2 * t);
-        });
-      },
-    };
-    humCache.set(entry, { rows: rows, hum: hum });
-    return hum;
-  }
-  function playSpeedHum(step) {
-    if (PhysicsSound.isMuted() || !inspectMenu.isOpen()) return;
-    var entries = activeVoiceEntries();
-    var hum = entries.length === 1 ? speedHum(entries[0]) : null;
-    if (hum) PhysicsSound.playHum(hum.freqs, hum.levelsAt(step));
-  }
-
   // Driven by elapsed wall-clock time, not steps per callback: rAF stretches under load, and total duration
   // must track hoverStepsPerSecond(). playbackStep is an accumulator, so it can be paused, seeked, resumed.
   function playbackTick() {
@@ -7667,7 +7621,6 @@
     var prevStep = Math.floor(playbackStep);
     playbackStep = Math.min(ceiling - 1, playbackStep + dt * hoverStepsPerSecond());
     checkPlaybackSounds(prevStep, Math.floor(playbackStep));
-    playSpeedHum(playbackStep);
     renderPlaybackFrame();
     if (playbackStep >= ceiling - 1) {
       hoverRafId = null;
@@ -11342,7 +11295,6 @@
       // The pause on the last frame before the tab loops.
       endHoldSeconds: REPLAY_LOOP_DELAY_MS / 1000,
       voices: inspectVoices(groups),
-      hum: groups.reduce(function (n, group) { return n + group.points.length; }, 0) === 1 ? speedHum(groups.filter(function (group) { return group.points.length; })[0].points[0]) : null,
       draw: function (ctx, width, height, step) {
         var k = width / HOVER_VIEW_W;
         var savedCtx = hoverCtx, savedFit = hoverFit, savedGroups = inspectedGroups;

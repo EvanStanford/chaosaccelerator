@@ -633,7 +633,6 @@
       return;
     }
     filmVoices = tab.voices;
-    filmHum = tab.hum;
     // The chosen size, cut to the scene's shape.
     var w = movieSize.width, h = movieSize.height;
     if (w / h > tab.aspect) w = h * tab.aspect;
@@ -656,13 +655,11 @@
   }
 
   // The Inspect tab's sounds for the move from frame `from` to frame `to`, into `track` at `when`: a voice bounces,
-  // warps or stops at an edge once for the steps in between, as the tab sounds them. The speed hum, if any, takes
-  // its loudness at `to`.
-  var filmVoices = [], filmHum = null;
+  // warps or stops at an edge once for the steps in between, as the tab sounds them.
+  var filmVoices = [];
   function soundInspectStep(track, from, to, when) {
     var a = frames[from].step, b = frames[to].step;
     if (b <= a) return;
-    if (filmHum) track.hum(filmHum.freqs, filmHum.levelsAt(b), when);
     filmVoices.forEach(function (voice) {
       if (voice.bounces.some(function (e) { return e > a && e <= b; })) track.bounce(voice.freq, when);
       if (voice.edgeStep !== null && voice.edgeStep > a && voice.edgeStep <= b) track.edge(voice.freq, when);
