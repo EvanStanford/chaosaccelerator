@@ -3023,13 +3023,13 @@
   }
 
   btnSampleDoublePendulum.addEventListener("click", function () {
-    loadSample("samples/double_pendulum.json?v=m274", "Double Pendulum");
+    loadSample("samples/double_pendulum.json?v=m283", "Double Pendulum");
   });
   btnSamplePinball.addEventListener("click", function () {
-    loadSample("samples/pinball.json?v=m274", "Pinball");
+    loadSample("samples/pinball.json?v=m283", "Pinball");
   });
   btnSampleBinaryStar.addEventListener("click", function () {
-    loadSample("samples/binary_star.json?v=m274", "Binary Star");
+    loadSample("samples/binary_star.json?v=m283", "Binary Star");
   });
   function clearScene() {
     sharedFrame = null;

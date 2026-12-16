@@ -7,10 +7,11 @@
   "use strict";
 
   // The scene, and an Inspect line whose two ends are the corners of the box that becomes the map.
-  var LINK = "#map/v:1.0,body:ci:13.4731:468.3284:0:75;ci:9.9353:-341.1889:0:75!,xinp:0.x,yinp:0.y,outp:0.y,step:800," +
-    "frmw:1080,frmh:1590,ctrx:-29.256147,ctry:-266.417678,insp:l:-.1343915343:.4335978834:.1920634921:-.3140211642:30";
+  var LINK = "#map/v:1.0,body:ci:13.4731:468.3284:0:45;ci:9.9353:-341.1889:0:74.0785!,xinp:0.x,yinp:0.y,outp:0.y,step:800," +
+    "frmw:1080,frmh:1590,ctrx:-70.206147,ctry:-362.445428,insp:l:-.1106435251:.4335978834:.1678164749:-.3140211642:30";
   var BOX_COLUMNS = 8, COLUMNS = 9; // squares across the Inspect box, and across the map, which runs on past its right side
-  var X_STRETCH = 2; // the map is drawn this much wider than its own shape: a square covers half as much x as y
+  var X_STRETCH = 2.345; // the map is drawn this much wider than its own shape: a square covers this much more y than x
+  var START_COL = 5, START_ROW = 3; // the first square
 
   // A square's turn, phase by phase.
   var OUTLINE = 0, SPAWN = 1, RUN = 2, POINT = 3, FILL = 4, HOLD = 5, FLY = 6, UNHIGHLIGHT = 7;
@@ -67,9 +68,8 @@
     return { which: which, x: which === 0 ? 0 : which === 1 ? W : p.x, y: which === 2 ? 0 : which === 3 ? H : p.y };
   }
 
-  // The run from map point (u, v), in squares from the top left, until the center leaves the frame: frames[k] is
-  // every body after k steps, final the state at the crossing, steps (fractional) when that happened.
-  function runFrom(u, v) {
+  // Steps the scene from map point (u, v), in squares from the top left, until the center leaves the frame.
+  function simulate(u, v) {
     var sim = PhysicsEngine.cloneScene(scene);
     sim.bodies.forEach(PhysicsEngine.computeMass);
     sim.bodies[scene.xInput.body].x += mapLeft + u * cellX;
@@ -82,6 +82,23 @@
       }));
       if (flags.some(Boolean)) stop = PhysicsHingeGeometry.findWrapStopStep(rows, watched, null, W, H, start, DT);
     }
+    return { start: start, rows: rows, stop: stop };
+  }
+
+  // The Output's place along its axis at p, 0 to 1.
+  function placeOf(p) { return Math.min(1, Math.max(0, alongY ? p.y / H : p.x / W)); }
+
+  // Just the place the run from (u, v) ends at, which is all a map pixel needs.
+  function placeFrom(u, v) {
+    var s = simulate(u, v), rows = s.rows;
+    return placeOf(s.stop ? PhysicsHingeGeometry.findWrapStopStep(rows, watched, output.body, W, H, s.start, DT) :
+      rows[rows.length - 1][output.body]);
+  }
+
+  // The run from (u, v): frames[k] is every body after k steps, final the state at the crossing, steps
+  // (fractional) when that happened.
+  function runFrom(u, v) {
+    var s = simulate(u, v), start = s.start, rows = s.rows, stop = s.stop;
     var run = { u: u, v: v };
     if (stop) {
       run.frames = [start].concat(rows.slice(0, stop.step));
@@ -93,14 +110,14 @@
       run.steps = rows.length;
     }
     var end = run.final[output.body];
-    run.color = colorAt(Math.min(1, Math.max(0, alongY ? end.y / H : end.x / W)));
+    run.t = placeOf(end);
+    run.color = colorAt(run.t);
     run.edge = stop ? crossingEdge(end) : null;
     return run;
   }
 
-  // Outward from the middle of a cols x rows grid, a turn at a time, skipping places off it.
-  function spiralOrder(cols, rows) {
-    var col = Math.floor(cols / 2), row = Math.floor((rows - 1) / 2);
+  // Outward from (col, row) of a cols x rows grid, a turn at a time, skipping places off it.
+  function spiralOrder(cols, rows, col, row) {
     var order = [{ col: col, row: row }], moves = [[-1, 0], [0, -1], [1, 0], [0, 1]]; // left, up, right, down
     for (var length = 1, turn = 0; order.length < cols * rows; turn++) {
       var move = moves[turn % 4];
@@ -118,7 +135,7 @@
 
   // Each level's pixel size in squares and its lattice, centers at (k + offset) * size from the top left, and how
   // dark the lines between its pixels are. A level keeps the last one's centers; from level 1 on, the lattice takes
-  // in the map's edges, where pixels are cut in half.
+  // in the map's edges, where pixels are cut in half. A blend level fades in over the last one instead.
   var LEVELS = [
     { w: 1, h: 1, ox: 0.5, oy: 0.5, grid: 0.12 },
     { w: 0.5, h: 0.5, ox: 0, oy: 0, grid: 0.09 },
@@ -126,14 +143,15 @@
     { w: 0.125, h: 0.125, ox: 0, oy: 0, grid: 0.03 },
     { w: 0.0625, h: 0.0625, ox: 0, oy: 0, grid: 0.012 },
     { w: 0.03125, h: 0.03125, ox: 0, oy: 0, grid: 0 },
+    { w: 1 / 64, h: 1 / 64, ox: 0, oy: 0, grid: 0, blend: true },
+    { w: 1 / 128, h: 1 / 128, ox: 0, oy: 0, grid: 0, blend: true },
+    // Rendered ahead of time from LINK with 16 x 4 samples a pixel, so lines thinner than a pixel stay whole.
+    { w: 1 / 256, h: 1 / 256, ox: 0, oy: 0, grid: 0, blend: true, picture: "assets/tutorial-map.png?v=m283" },
   ];
-  function latticeOf(level) {
-    var L = LEVELS[level], points = [];
-    for (var j = 0; (j + L.oy) * L.h <= ROWS; j++) {
-      for (var i = 0; (i + L.ox) * L.w <= COLUMNS; i++) points.push({ u: (i + L.ox) * L.w, v: (j + L.oy) * L.h });
-    }
-    return points;
-  }
+  // From EXACT_LEVELS on, a new point is run only where the last level's points around it differ by more than
+  // SMOOTH_T, and is their average elsewhere.
+  var EXACT_LEVELS = 6, SMOOTH_T = 0.01;
+  var LUT_SIZE = 4096; // key colors stored along t
   function key(p) { return p.u * 32 + "," + p.v * 32; }
   function pixelKeys() {
     var have = {};
@@ -170,55 +188,142 @@
       if (k < 0) {
         play(run, level, speedOf(i), i < PLAYED[level] ? 1 : 2, level === 0 && i < SLOW_SQUARES);
       } else {
-        pixels.push({ u: p.u, v: p.v, color: run.color, shownAt: total });
+        pixels.push({ u: p.u, v: p.v, t: run.t, color: run.color, shownAt: total });
         total += 1000 / (FILL_IN_RATE * Math.pow(FILL_IN_GROWTH, k));
       }
     });
   }
   // fullAt[level]: when that level is filled in, and the shrink into the next one starts.
   var fullAt = [];
-  playLevel(spiralOrder(COLUMNS, ROWS).map(function (cell) { return { u: cell.col + 0.5, v: cell.row + 0.5 }; }), 0, function (i) {
+  playLevel(spiralOrder(COLUMNS, ROWS, START_COL, START_ROW).map(function (cell) { return { u: cell.col + 0.5, v: cell.row + 0.5 }; }), 0, function (i) {
     return i < SLOW_SQUARES ? 1 : FAST_START * Math.pow(FAST_GROWTH, i - SLOW_SQUARES);
   });
   fullAt.push(total);
   total += SHRINK_MS;
-  // Level 1's new pixels in a spiral over its whole lattice from the middle out, skipping level 0's.
+  // Level 1's new pixels in a spiral over its whole lattice from the first square out, skipping level 0's.
   var levelZero = pixelKeys();
-  playLevel(spiralOrder(COLUMNS / LEVELS[1].w + 1, ROWS / LEVELS[1].h + 1).map(function (cell) {
+  playLevel(spiralOrder(COLUMNS / LEVELS[1].w + 1, ROWS / LEVELS[1].h + 1,
+    (START_COL + 0.5) / LEVELS[1].w, (START_ROW + 0.5) / LEVELS[1].h).map(function (cell) {
     return { u: cell.col * LEVELS[1].w, v: cell.row * LEVELS[1].h };
   }).filter(function (p) { return !levelZero[key(p)]; }), 1, function (i) { return MODERATE_START * Math.pow(FAST_GROWTH, i); });
   fullAt.push(total);
-  // Levels 2 on appear all at once as their shrink ends, each drawn from one image, a texel to a pixel. The images
-  // are made after load so the page starts at once (the last level is over 80,000 runs); a level wanted before it
-  // is ready is finished on the spot.
-  var colors = {}, levelImages = [], pending = [];
-  pixels.forEach(function (p) { colors[key(p)] = p.color; });
+  // Levels 2 on appear all at once as their change ends, each drawn from one image. They are worked out after load,
+  // a level at a time, as a grid of every lattice point's place t, then painted through the key's colors.
   for (var n = 2; n < LEVELS.length; n++) {
     total += SHRINK_MS;
     fullAt.push(total);
-    var image = document.createElement("canvas");
-    image.width = Math.round(COLUMNS / LEVELS[n].w) + 1;
-    image.height = Math.round(ROWS / LEVELS[n].h) + 1;
-    pending.push({ level: n, points: latticeOf(n), next: 0, image: image, ctx: image.getContext("2d") });
   }
-  // Runs and paints pending pixels while more() says to go on.
-  function work(more) {
-    while (pending.length && more()) {
-      var job = pending[0], L = LEVELS[job.level], p = job.points[job.next++], k = key(p);
-      if (!(k in colors)) colors[k] = runFrom(p.u, p.v).color;
-      job.ctx.fillStyle = colors[k];
-      job.ctx.fillRect(Math.round(p.u / L.w), Math.round(p.v / L.h), 1, 1);
-      if (job.next === job.points.length) {
-        levelImages[job.level] = job.image;
-        pending.shift();
+  function latticeSize(level) {
+    return { x: Math.round(COLUMNS / LEVELS[level].w) + 1, y: Math.round(ROWS / LEVELS[level].h) + 1 };
+  }
+  var levelImages = [], grids = [], building = null, nextLevel = 2;
+  grids[1] = new Float32Array(latticeSize(1).x * latticeSize(1).y);
+  pixels.forEach(function (p) { grids[1][Math.round(p.v / LEVELS[1].h) * latticeSize(1).x + Math.round(p.u / LEVELS[1].w)] = p.t; });
+
+  function keyColors() {
+    var strip = document.createElement("canvas"), g;
+    strip.width = LUT_SIZE;
+    strip.height = 1;
+    g = strip.getContext("2d", { willReadFrequently: true });
+    for (var k = 0; k < LUT_SIZE; k++) {
+      g.fillStyle = colorAt(k / (LUT_SIZE - 1));
+      g.fillRect(k, 0, 1, 1);
+    }
+    return g.getImageData(0, 0, LUT_SIZE, 1).data;
+  }
+  var lut = keyColors();
+
+  function startLevel(level) {
+    var size = latticeSize(level), from = latticeSize(level - 1);
+    var image = document.createElement("canvas");
+    image.width = size.x;
+    image.height = size.y;
+    return {
+      level: level, nx: size.x, grid: new Float32Array(size.x * size.y), next: 0,
+      prev: grids[level - 1], px: from.x, py: from.y,
+      image: image, data: image.getContext("2d").createImageData(size.x, size.y), row: 0,
+    };
+  }
+
+  // Point k of a level: copied if the last level has it, else run, or the mean of the last level's points around it
+  // (the 4 corners of its square, or the 6 of the two squares beside its edge) when they agree.
+  function fillPoint(b, k) {
+    var i = k % b.nx, j = (k - i) / b.nx, x = i >> 1, y = j >> 1, oi = i & 1, oj = j & 1, prev = b.prev, px = b.px;
+    if (!oi && !oj) {
+      b.grid[k] = prev[y * px + x];
+      return;
+    }
+    if (b.level >= EXACT_LEVELS) {
+      var lo = Infinity, hi = -Infinity;
+      for (var yy = Math.max(0, oj ? y : y - 1); yy <= Math.min(b.py - 1, y + 1); yy++) {
+        for (var xx = Math.max(0, oi ? x : x - 1); xx <= Math.min(px - 1, x + 1); xx++) {
+          var q = prev[yy * px + xx];
+          if (q < lo) lo = q;
+          if (q > hi) hi = q;
+        }
+      }
+      if (hi - lo <= SMOOTH_T) {
+        var x2 = x + oi, y2 = y + oj;
+        b.grid[k] = (prev[y * px + x] + prev[y * px + x2] + prev[y2 * px + x] + prev[y2 * px + x2]) / 4;
+        return;
       }
     }
+    b.grid[k] = placeFrom(i * LEVELS[b.level].w, j * LEVELS[b.level].h);
   }
+
+  // Row r of a level's image, each texel the key color at its point.
+  function paintRow(b, r) {
+    var out = b.data.data;
+    for (var c = 0; c < b.nx; c++) {
+      var o = 4 * (r * b.nx + c), at = 4 * Math.round(b.grid[r * b.nx + c] * (LUT_SIZE - 1));
+      out[o] = lut[at];
+      out[o + 1] = lut[at + 1];
+      out[o + 2] = lut[at + 2];
+      out[o + 3] = 255;
+    }
+  }
+
+  // Works on the next level while more() says to go on, a few points or a row at a time.
+  function work(more) {
+    while (nextLevel < LEVELS.length && more()) {
+      if (LEVELS[nextLevel].picture) {
+        nextLevel++;
+        continue;
+      }
+      var b = building || (building = startLevel(nextLevel));
+      if (b.next < b.grid.length) {
+        for (var k = 0; k < 16 && b.next < b.grid.length; k++) fillPoint(b, b.next++);
+        continue;
+      }
+      if (b.row < b.image.height) {
+        paintRow(b, b.row++);
+        continue;
+      }
+      b.image.getContext("2d").putImageData(b.data, 0, 0);
+      levelImages[b.level] = b.image;
+      var after = LEVELS[b.level + 1];
+      grids[b.level] = after && !after.picture ? b.grid : null;
+      grids[b.level - 1] = null;
+      building = null;
+      nextLevel++;
+      if (!playing) render(clock);
+    }
+  }
+  // Slices stay short while a step plays, so its frames keep time.
   function workInBackground() {
-    var until = performance.now() + 12;
+    var until = performance.now() + (playing ? 3 : 30);
     work(function () { return performance.now() < until; });
-    if (pending.length) setTimeout(workInBackground, 0);
+    if (nextLevel < LEVELS.length) setTimeout(workInBackground, 0);
   }
+  LEVELS.forEach(function (L, n) {
+    if (!L.picture) return;
+    var image = new Image();
+    image.onload = function () {
+      levelImages[n] = image;
+      if (!playing) render(clock);
+    };
+    image.src = L.picture;
+  });
 
   // Where the animation is `ms` in: the square whose turn it is, its phase, and how far into that at 1x.
   function locate(ms) {
@@ -475,16 +580,18 @@
     ctx.stroke();
   }
 
-  // A level's image scaled up a texel to a pixel, with white between pixels while they shrink to size.
-  function drawLevelImage(level, size) {
-    if (!levelImages[level]) work(function () { return !levelImages[level]; });
-    var m = view.map, cell = m.w / COLUMNS, L = LEVELS[level], image = levelImages[level], d = L.w * cell;
-    var gap = (L.w - size.w) * cell;
+  // A level's image scaled a texel to a pixel, smoothed once texels are smaller than the screen's pixels, with white
+  // between pixels while they shrink to size.
+  function drawLevelImage(level, size, alpha) {
+    var m = view.map, cell = m.w / COLUMNS, L = LEVELS[level], image = levelImages[level];
+    var d = COLUMNS / (image.width - 1) * cell, gap = (L.w - size.w) * cell;
     ctx.save();
     ctx.beginPath();
     ctx.rect(m.x, m.y, m.w, m.h);
     ctx.clip();
-    ctx.imageSmoothingEnabled = false;
+    ctx.globalAlpha = alpha;
+    ctx.imageSmoothingEnabled = d * dpr < 1;
+    ctx.imageSmoothingQuality = "high";
     ctx.drawImage(image, m.x - d / 2, m.y - d / 2, image.width * d, image.height * d);
     if (gap > 0) {
       ctx.fillStyle = "#fff";
@@ -498,12 +605,20 @@
   // is outlined, with a dot at its center while it runs. While a level shrinks, its pixels are the last level's.
   function drawMap(at, ms) {
     var m = view.map, cell = m.w / COLUMNS, level = levelAt(ms), size = pixelSize(level);
-    var shownLevel = level.p < 1 ? level.level - 1 : level.level;
+    var blend = level.p < 1 && LEVELS[level.level].blend;
+    var shownLevel = level.p < 1 && !blend ? level.level - 1 : level.level;
+    // After a jump ahead, a level not ready yet shows as the finest one that is.
+    while (shownLevel >= 2 && !levelImages[shownLevel]) {
+      shownLevel--;
+      size = LEVELS[shownLevel];
+      blend = false;
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#fff";
     ctx.fillRect(m.x, m.y, m.w, m.h);
     if (shownLevel >= 2) {
-      drawLevelImage(shownLevel, size);
+      if (blend) drawLevelImage(shownLevel - 1, LEVELS[shownLevel - 1], 1);
+      drawLevelImage(shownLevel, blend ? LEVELS[shownLevel] : size, blend ? easeInOut(level.p) : 1);
     } else {
       pixels.forEach(function (p) {
         if (p.shownAt > ms) return;
@@ -571,7 +686,7 @@
 
   // Each click or space press plays on to the next stop: for each of the first two squares the outline, the run,
   // the color, the move to the map; then the rest of level 0; the shrink to level 1, then its squares; then each
-  // level after, a shrink and its pixels at once. Presses while it plays are ignored.
+  // level after, a shrink and its pixels at once, the finest ones fading in. Presses while it plays are ignored.
   var stops = [];
   squares.slice(0, 2).forEach(function (sq) {
     stops.push(sq.phaseStart[SPAWN], sq.phaseStart[POINT], sq.phaseStart[FLY], sq.end);
@@ -582,7 +697,12 @@
   // The clock holds through hidden tabs and long frames, so no square is skipped.
   var clock = -1, stopIndex = -1, lastFrame = 0, playing = false;
   function frame(now) {
-    clock = Math.min(stops[stopIndex], Math.max(0, clock) + Math.min(100, now - lastFrame));
+    var next = Math.min(stops[stopIndex], Math.max(0, clock) + Math.min(100, now - lastFrame));
+    // A change into a level not ready yet waits at its start.
+    var waiting = 2;
+    while (waiting < LEVELS.length && levelImages[waiting]) waiting++;
+    if (waiting < LEVELS.length) next = Math.max(clock, Math.min(next, fullAt[waiting - 1]));
+    clock = next;
     lastFrame = now;
     render(clock);
     if (clock < stops[stopIndex]) requestAnimationFrame(frame);

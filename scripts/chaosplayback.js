@@ -142,11 +142,13 @@
 
   // The app's watermark, drawn INTO every frame so it survives download. Sized against the frame, not fixed px.
   var WATERMARK = "chaosaccelerator.com";
+  var SHOW_WATERMARK = false;
   function watermarkFont(height) {
     var size = Math.max(7, Math.round(height * 0.022));
     return { size: size, inset: size, font: size + "px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" };
   }
   function stampWatermark() {
+    if (!SHOW_WATERMARK) return;
     // A still may be many screens tall: sized against its short side.
     var mark = watermarkFont(isStill ? Math.min(copy.width, copy.height) : copy.height), size = mark.size, inset = mark.inset;
     copyCtx.save();
@@ -608,7 +610,7 @@
   paceChoice.value = String(movie.pace);
   function changeLook() {
     var fragment = withoutLook(address);
-    if (backgroundChoice.value !== "plain") fragment += ",bkgd:" + backgroundChoice.value;
+    if (backgroundChoice.value !== "grid") fragment += ",bkgd:" + backgroundChoice.value;
     if (paceChoice.value !== "1") fragment += ",pace:" + paceChoice.value.replace(/^0/, "");
     history.replaceState(history.state, "", "#" + fragment);
     location.reload();
@@ -631,6 +633,7 @@
       return;
     }
     filmVoices = tab.voices;
+    filmHum = tab.hum;
     // The chosen size, cut to the scene's shape.
     var w = movieSize.width, h = movieSize.height;
     if (w / h > tab.aspect) w = h * tab.aspect;
@@ -653,11 +656,13 @@
   }
 
   // The Inspect tab's sounds for the move from frame `from` to frame `to`, into `track` at `when`: a voice bounces,
-  // warps or stops at an edge once for the steps in between, as the tab sounds them.
-  var filmVoices = [];
+  // warps or stops at an edge once for the steps in between, as the tab sounds them. The speed hum, if any, takes
+  // its loudness at `to`.
+  var filmVoices = [], filmHum = null;
   function soundInspectStep(track, from, to, when) {
     var a = frames[from].step, b = frames[to].step;
     if (b <= a) return;
+    if (filmHum) track.hum(filmHum.freqs, filmHum.levelsAt(b), when);
     filmVoices.forEach(function (voice) {
       if (voice.bounces.some(function (e) { return e > a && e <= b; })) track.bounce(voice.freq, when);
       if (voice.edgeStep !== null && voice.edgeStep > a && voice.edgeStep <= b) track.edge(voice.freq, when);
@@ -758,7 +763,7 @@
     var markLeft = x + (width - mark.inset - copyCtx.measureText(WATERMARK).width) * scale - margin;
     var markTop = y + (height - mark.inset - mark.size) * scale - margin;
     copyCtx.restore();
-    if (ix + iw > markLeft && iy + ih > markTop) iy = markTop - ih;
+    if (SHOW_WATERMARK && ix + iw > markLeft && iy + ih > markTop) iy = markTop - ih;
     if (scratch.width !== iw || scratch.height !== ih) {
       scratch.width = iw;
       scratch.height = ih;

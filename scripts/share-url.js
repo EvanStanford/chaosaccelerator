@@ -374,7 +374,7 @@
   // takes back: { center: {x, xLo, y, yLo}, scale, zoom, display, lowSaturation, precision, speed,
   // volume, inspect: [{type, a, b, count|points, places}], movie: {keyframes, size: {width, height}, antialias, loop, subject, background, pace} }.
   // A movie's subject is "map" (its keyframes) or "inspect" (the Inspect tab's points, played once, on a
-  // "plain", "grid" or "black" background, slowed to a pace of 0.5 or 0.25).
+  // "grid" (the default), "plain" or "black" background, slowed to a pace of 0.5 or 0.25).
   // A keyframe is {center, zoom, step, seconds, friction}; seconds and friction (a fraction 0 to 0.99) are null when unset.
   // Inspect a and b are world points {x, xLo, y, yLo}, written as view heights from the center to the places
   // (centerDecimals) of the zoom they were picked at; places is written only when it isn't the view's own.
@@ -536,7 +536,7 @@
       if (movie.loop === false) fields.push("loop:f");
     }
     if (ofInspect) fields.push("subj:insp");
-    if (ofInspect && movie.background && movie.background !== "plain") fields.push("bkgd:" + movie.background);
+    if (ofInspect && movie.background && movie.background !== "grid") fields.push("bkgd:" + movie.background);
     if (ofInspect && movie.pace && movie.pace !== 1) fields.push("pace:" + num(movie.pace));
     return fields;
   }
@@ -568,7 +568,7 @@
         antialias: attempt("aa", function (t) { return parseBool(t, "aa"); }, true),
         loop: attempt("loop", function (t) { return parseBool(t, "loop"); }, true),
         subject: attempt("subj", function (t) { return t === "insp" ? "inspect" : "map"; }, "map"),
-        background: attempt("bkgd", function (t) { return t === "grid" || t === "black" ? t : "plain"; }, "plain"),
+        background: attempt("bkgd", function (t) { return t === "plain" || t === "black" ? t : "grid"; }, "grid"),
         pace: attempt("pace", function (t) { var v = parseNum(t, "pace"); return v === 0.5 || v === 0.25 ? v : 1; }, 1),
       },
       unread: unread, // keys of fields that were there but couldn't be read, so are at their defaults
