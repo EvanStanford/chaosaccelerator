@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<!-- CPAL-1.0 License. See chaosaccelerator.com/license.html -->
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#14161c">
+<title>Chaos Accelerator</title>
+<style>
+  @font-face {
+    font-family: "Saira";
+    src: url("assets/fonts/saira-latin.woff2?v=m330") format("woff2");
+    font-weight: 100 900;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  #stage { display: block; }
+  #movie { position: absolute; display: block; background: #000; }
+  #movie[hidden] { display: none; }
+  #scrub { position: absolute; display: flex; align-items: center; gap: 14px; box-sizing: border-box; padding: 0 14px;
+    background: #14161c; color: #c9ccd6; font: 500 14px Saira, sans-serif; font-variant-numeric: tabular-nums; }
+  #scrub[hidden] { display: none; }
+  #scrub button { width: 28px; height: 28px; padding: 0; border: 0; background: none; color: inherit; cursor: pointer; }
+  #scrub input { flex: 1; margin: 0; accent-color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="stage" aria-label="A map of where a ball is dropped over two spheres, with runs played back in a card: either side of a sharp edge, two far apart on one purple line, a cross section, the bullet and lob lines, and a spot where four lines collide. The movie renders first; then click or press space to play it."></canvas>
+<video id="movie" hidden muted playsinline preload="auto"></video>
+<div id="scrub" hidden>
+  <button id="scrub-play" type="button" aria-label="Play">
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><path id="scrub-icon" d="M4 2.5v11l9-5.5z"/></svg>
+  </button>
+  <input id="scrub-range" type="range" min="0" max="1" step="any" value="0" aria-label="Position in the movie">
+  <span id="scrub-time">0:00.0</span>
+</div>
+<script src="scripts/physics-engine.js?v=m330"></script>
+<script src="scripts/physics-hinge-geometry.js?v=m330"></script>
+<script src="scripts/physics-coords.js?v=m330"></script>
+<script src="scripts/share-url.js?v=m330"></script>
+<script src="scripts/mp4-muxer.js?v=m330"></script>
+<script src="scripts/tutorial6.js?v=m330"></script>
+</body>
+</html>

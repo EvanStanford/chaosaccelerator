@@ -2,29 +2,33 @@
 
 // How the map is made, as an animation: each square of a small map is one run of the scene, played on
 // the left, colored by where the ball leaves the frame, then shrunk into its square on the right. Then the
-// map's pixels halve, a level at a time, and the runs between them fill the gaps.
+// pixels shrink to a quarter and fast runs fill the gaps, a row at a time, then 8 x 8 blocks at a time; after
+// that the pixels halve a level at a time.
 (function () {
   "use strict";
 
   // The scene, and an Inspect line whose two ends are the corners of the box that becomes the map.
-  var LINK = "#map/v:1.0,body:ci:13.4731:468.3284:0:45;ci:9.9353:-341.1889:0:74.0785!,xinp:0.x,yinp:0.y,outp:0.y,step:800," +
-    "frmw:1080,frmh:1590,ctrx:-70.206147,ctry:-362.445428,insp:l:-.1106435251:.4335978834:.1678164749:-.3140211642:30";
+  // On row START_ROW the ball falls 2 m (375 px a meter) before it meets the sphere.
+  var LINK = "#map/v:1.0,body:ci:-1.7689:460.38:0:45;ci:-1.7689:-420.12:0:85.5!,xinp:0.x,yinp:0.y,outp:0.y,step:800," +
+    "frmw:1080,frmh:1590,ctrx:-12.9,ctry:-234,insp:l:-.153:.447525:.153:-.447525:30";
   var BOX_COLUMNS = 8, COLUMNS = 9; // squares across the Inspect box, and across the map, which runs on past its right side
-  var X_STRETCH = 2.345; // the map is drawn this much wider than its own shape: a square covers this much more y than x
-  var START_COL = 5, START_ROW = 3; // the first square
+  var X_STRETCH = 2.6; // the map is drawn this much wider than its own shape: a square covers this much more y than x
+  var START_COL = 5, START_ROW = 2; // the first square
 
   // A square's turn, phase by phase.
   var OUTLINE = 0, SPAWN = 1, RUN = 2, POINT = 3, FILL = 4, HOLD = 5, FLY = 6, UNHIGHLIGHT = 7;
   var PHASE_MS = [500, 400, null, 1000, 500, 300, 1100, 250]; // RUN lasts as long as its run
   var DT = 1 / 60; // one step
   var RUN_SPEED = 1.3; // at 1x a run plays 30% faster than real time
-  var SLOW_SQUARES = 3, FAST_START = 2, FAST_GROWTH = 1.08; // the first 3 squares at 1x, then 2x, 8% faster each square after
-  var MODERATE_START = 3; // level 1's squares start at 3x, FAST_GROWTH faster each square after
-  var SHRINK_MS = 1200; // each halving of the pixels
-  // Per level (0 and 1): squares that play their run, then squares that only show their color and move it to the
-  // map; the rest just fill in, FILL_IN_RATE a second at first and FILL_IN_GROWTH faster each after.
-  var PLAYED = [12, 3], COLOR_ONLY = [8, 10];
-  var FILL_IN_RATE = 20, FILL_IN_GROWTH = 1.02;
+  var SHRINK_MS = 1200; // each shrink of the pixels
+  // Level 0: the first PLAYED squares one after another at 1x, then fast runs from FAST_FIRST_MS long, each
+  // FAST_GROWTH times shorter than the last, their colors flying to the map while the next ones run.
+  var PLAYED = 2, FAST_FIRST_MS = 400, FAST_GROWTH = 1.1;
+  // Fast runs: level 1 takes FAST_ROW_MS a row, and each color flies FAST_FLY_MS. Once the viewer moves on, the sim
+  // splits into BLOCK x BLOCK small ones over GRID_MS, each grid of runs flying to a block, BLOCK_SLOWER times as
+  // long apart as single runs.
+  var FAST_ROW_MS = 1000, FAST_FLY_MS = 550, GRID_MS = 700, BLOCK = 8, BLOCK_SLOWER = 4;
+  var SMALL_SIM_GAP = 0.2; // space between the small sims, in their widths
 
   var STAGE_ASPECT = 16 / 9; // the picture's shape, black bars around it in a window of any other
   var LETTERBOX_BG = "#000", PAGE_BG = "#14161c", FRAME_BG = "#0c0d11";
@@ -138,42 +142,32 @@
   // in the map's edges, where pixels are cut in half. A blend level fades in over the last one instead.
   var LEVELS = [
     { w: 1, h: 1, ox: 0.5, oy: 0.5, grid: 0.12 },
-    { w: 0.5, h: 0.5, ox: 0, oy: 0, grid: 0.09 },
-    { w: 0.25, h: 0.25, ox: 0, oy: 0, grid: 0.06 },
+    { w: 0.25, h: 0.25, ox: 0, oy: 0, grid: 0.09 },
     { w: 0.125, h: 0.125, ox: 0, oy: 0, grid: 0.03 },
     { w: 0.0625, h: 0.0625, ox: 0, oy: 0, grid: 0.012 },
     { w: 0.03125, h: 0.03125, ox: 0, oy: 0, grid: 0 },
     { w: 1 / 64, h: 1 / 64, ox: 0, oy: 0, grid: 0, blend: true },
     { w: 1 / 128, h: 1 / 128, ox: 0, oy: 0, grid: 0, blend: true },
     // Rendered ahead of time from LINK with 16 x 4 samples a pixel, so lines thinner than a pixel stay whole.
-    { w: 1 / 256, h: 1 / 256, ox: 0, oy: 0, grid: 0, blend: true, picture: "assets/tutorial-map.png?v=m283" },
+    { w: 1 / 256, h: 1 / 256, ox: 0, oy: 0, grid: 0, blend: true, picture: "assets/tutorial-map.png?v=m330" },
   ];
   // From EXACT_LEVELS on, a new point is run only where the last level's points around it differ by more than
   // SMOOTH_T, and is their average elsewhere.
-  var EXACT_LEVELS = 6, SMOOTH_T = 0.01;
+  var EXACT_LEVELS = 5, SMOOTH_T = 0.01;
   var LUT_SIZE = 4096; // key colors stored along t
-  function key(p) { return p.u * 32 + "," + p.v * 32; }
-  function pixelKeys() {
-    var have = {};
-    pixels.forEach(function (p) { have[key(p)] = true; });
-    return have;
-  }
 
-  // Every square shown on the left, and every pixel; shownAt is when one is on the map. A square of tier 1 plays
-  // its run, one of tier 2 only shows its color and moves it to the map.
+  // Every square shown on the left, and every pixel; shownAt is when one is on the map.
   var total = 0, squares = [], pixels = [];
-  function play(run, level, speed, tier, rings) {
+  function play(run, level, speed, rings) {
     run.level = level;
     run.speed = speed;
-    run.tier = tier;
     run.rings = rings;
-    // The first two squares' balls are in before their runs, the first from the start and the second with its
-    // outline, so they have no spawn.
-    run.early = squares.length < 2;
+    // The first square's ball is in from the start, so it has no spawn.
+    run.early = squares.length < 1;
     // phaseMs at 1x, phaseStart on the real clock.
     run.phaseMs = PHASE_MS.map(function (ms, phase) {
-      if (phase === RUN) return tier > 1 ? 0 : run.steps * DT * 1000 / RUN_SPEED;
-      return (phase === SPAWN && (tier > 1 || run.early)) || (phase === POINT && tier > 1) ? 0 : ms;
+      if (phase === RUN) return run.steps * DT * 1000 / RUN_SPEED;
+      return phase === SPAWN && run.early ? 0 : ms;
     });
     run.phaseStart = run.phaseMs.map(function (ms) { var at = total; total += ms / speed; return at; });
     run.end = total;
@@ -181,44 +175,87 @@
     squares.push(run);
     pixels.push(run);
   }
-  // A level's new pixels in order: the first PLAYED as tier 1, the next COLOR_ONLY as tier 2, the rest filled in.
-  function playLevel(points, level, speedOf) {
+  // Level 0's squares in order: the first PLAYED in full, the rest as fast runs ({ s, d, p } in fast0), never
+  // shorter than a level 1 run.
+  var fast0 = [];
+  function playLevel(points) {
+    var d = FAST_FIRST_MS * FAST_GROWTH;
     points.forEach(function (p, i) {
-      var run = runFrom(p.u, p.v), k = i - PLAYED[level] - COLOR_ONLY[level];
-      if (k < 0) {
-        play(run, level, speedOf(i), i < PLAYED[level] ? 1 : 2, level === 0 && i < SLOW_SQUARES);
-      } else {
-        pixels.push({ u: p.u, v: p.v, t: run.t, color: run.color, shownAt: total });
-        total += 1000 / (FILL_IN_RATE * Math.pow(FILL_IN_GROWTH, k));
+      var run = runFrom(p.u, p.v);
+      if (i < PLAYED) {
+        play(run, 0, 1, true);
+        return;
       }
+      d = Math.max(FAST_ROW_MS / latticeSize(1).x, d / FAST_GROWTH);
+      run.shownAt = total + d + FAST_FLY_MS;
+      fast0.push({ s: total, d: d, p: run });
+      pixels.push(run);
+      total += d;
     });
+    pixels.forEach(function (p) { total = Math.max(total, p.shownAt); });
   }
   // fullAt[level]: when that level is filled in, and the shrink into the next one starts.
   var fullAt = [];
-  playLevel(spiralOrder(COLUMNS, ROWS, START_COL, START_ROW).map(function (cell) { return { u: cell.col + 0.5, v: cell.row + 0.5 }; }), 0, function (i) {
-    return i < SLOW_SQUARES ? 1 : FAST_START * Math.pow(FAST_GROWTH, i - SLOW_SQUARES);
-  });
+  playLevel(spiralOrder(COLUMNS, ROWS, START_COL, START_ROW).map(function (cell) { return { u: cell.col + 0.5, v: cell.row + 0.5 }; }));
   fullAt.push(total);
   total += SHRINK_MS;
-  // Level 1's new pixels in a spiral over its whole lattice from the first square out, skipping level 0's.
-  var levelZero = pixelKeys();
-  playLevel(spiralOrder(COLUMNS / LEVELS[1].w + 1, ROWS / LEVELS[1].h + 1,
-    (START_COL + 0.5) / LEVELS[1].w, (START_ROW + 0.5) / LEVELS[1].h).map(function (cell) {
-    return { u: cell.col * LEVELS[1].w, v: cell.row * LEVELS[1].h };
-  }).filter(function (p) { return !levelZero[key(p)]; }), 1, function (i) { return MODERATE_START * Math.pow(FAST_GROWTH, i); });
-  fullAt.push(total);
-  // Levels 2 on appear all at once as their change ends, each drawn from one image. They are worked out after load,
-  // a level at a time, as a grid of every lattice point's place t, then painted through the key's colors.
-  for (var n = 2; n < LEVELS.length; n++) {
-    total += SHRINK_MS;
-    fullAt.push(total);
-  }
   function latticeSize(level) {
     return { x: Math.round(COLUMNS / LEVELS[level].w) + 1, y: Math.round(ROWS / LEVELS[level].h) + 1 };
   }
+
+  // Level 1 at speed: one run at a time, row by row, then blocks once the viewer moves on.
+  var NX = latticeSize(1).x, NY = latticeSize(1).y;
+  var lattice = []; // every level 1 point by j * NX + i, level 0's squares included
+  pixels.forEach(function (p) { lattice[Math.round(p.v / LEVELS[1].h) * NX + Math.round(p.u / LEVELS[1].w)] = p; });
+  var fastRows = [];
+  for (var j = 0; j < NY; j++) {
+    fastRows.push([]);
+    for (var i = 0; i < NX; i++) {
+      if (lattice[j * NX + i]) continue;
+      var u = i * LEVELS[1].w, v = j * LEVELS[1].h, t = placeFrom(u, v);
+      lattice[j * NX + i] = { u: u, v: v, i: i, j: j, t: t, color: colorAt(t), shownAt: Infinity };
+      fastRows[j].push(lattice[j * NX + i]);
+      pixels.push(lattice[j * NX + i]);
+    }
+  }
+  var fast = { start: total, switchAt: Infinity, runs: [], blocks: [] };
+  // Times every level 1 pixel for a switch to blocks at switchAt (Infinity for none), and every level after.
+  function scheduleFast(switchAt) {
+    var end = fast.start;
+    fast.switchAt = switchAt;
+    fast.runs = [];
+    fast.blocks = [];
+    fastRows.forEach(function (row, r) {
+      var d = FAST_ROW_MS / row.length;
+      row.forEach(function (p, k) {
+        var s = fast.start + r * FAST_ROW_MS + k * d;
+        p.shownAt = s < switchAt ? s + d + FAST_FLY_MS : Infinity;
+        if (s < switchAt) fast.runs.push({ s: s, d: d, p: p });
+      });
+    });
+    var left = pixels.filter(function (p) { return p.shownAt === Infinity; });
+    if (left.length) {
+      var top = Math.min.apply(null, left.map(function (p) { return p.j; })), d = BLOCK_SLOWER * FAST_ROW_MS / NX;
+      for (var a = top; a < NY; a += BLOCK) {
+        for (var b = 0; b < NX; b += BLOCK) {
+          var cells = left.filter(function (p) { return p.j >= a && p.j < a + BLOCK && p.i >= b && p.i < b + BLOCK; });
+          if (!cells.length) continue;
+          var s = switchAt + GRID_MS + fast.blocks.length * d;
+          cells.forEach(function (p) { p.shownAt = s + d + FAST_FLY_MS; });
+          fast.blocks.push({ s: s, d: d, i: b, j: a });
+        }
+      }
+    }
+    pixels.forEach(function (p) { end = Math.max(end, p.shownAt); });
+    fullAt.length = 1;
+    fullAt.push(end);
+    // Levels 2 on appear all at once as their change ends, each drawn from one image. They are worked out after
+    // load, a level at a time, as a grid of every lattice point's place t, then painted through the key's colors.
+    for (var n = 2; n < LEVELS.length; n++) fullAt.push(end + (n - 1) * SHRINK_MS);
+  }
+  scheduleFast(Infinity);
   var levelImages = [], grids = [], building = null, nextLevel = 2;
-  grids[1] = new Float32Array(latticeSize(1).x * latticeSize(1).y);
-  pixels.forEach(function (p) { grids[1][Math.round(p.v / LEVELS[1].h) * latticeSize(1).x + Math.round(p.u / LEVELS[1].w)] = p.t; });
+  grids[1] = new Float32Array(lattice.map(function (p) { return p.t; }));
 
   function keyColors() {
     var strip = document.createElement("canvas"), g;
@@ -377,12 +414,11 @@
     var sq = at.square;
     if (sq && at.phase === OUTLINE && sq.early) return { square: sq, poses: sq.frames[0], grow: overshoot(at.t), spotMs: -1, fill: 0 };
     if (!sq || at.phase === OUTLINE || at.phase === UNHIGHLIGHT) return null;
-    var played = sq.tier === 1;
     return {
       square: sq,
       poses: at.phase === RUN ? posesAt(sq, at.ms * RUN_SPEED / 1000 / DT) : at.phase === SPAWN ? sq.frames[0] : sq.final,
-      grow: !played ? 0 : at.phase === SPAWN ? overshoot(at.t) : 1,
-      spotMs: played && at.phase >= POINT ? (sq.phaseStart[at.phase] - sq.phaseStart[POINT]) * sq.speed + at.ms : -1,
+      grow: at.phase === SPAWN ? overshoot(at.t) : 1,
+      spotMs: at.phase >= POINT ? (sq.phaseStart[at.phase] - sq.phaseStart[POINT]) * sq.speed + at.ms : -1,
       fill: at.phase < FILL ? 0 : at.phase === FILL ? easeOut(at.t) : 1,
     };
   }
@@ -395,8 +431,8 @@
   var keyGradient = alongY ? ctx.createLinearGradient(0, 0, 0, H) : ctx.createLinearGradient(0, 0, W, 0);
   for (var i = 0; i <= KEY_STOPS; i++) keyGradient.addColorStop(i / KEY_STOPS, colorAt(i / KEY_STOPS));
 
-  // The stage centered in the window; the sim against its left side and the map its right, the same margin
-  // from each, the same height.
+  // The stage centered in the window, the sim against its left side and the map its right, the same margin from each,
+  // the same height.
   function measure() {
     var vw = window.innerWidth, vh = window.innerHeight;
     dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -437,13 +473,14 @@
   }
 
   // The builder's Output key: the frame's edge shaded along the Output's axis, ruled every half its thickness.
-  function drawKeyBorder(px) {
+  function drawKeyBorder(px, plain) {
     var b = KEY_BORDER_PX * px, length = alongY ? H : W, span = alongY ? W : H;
     ctx.fillStyle = keyGradient;
     ctx.fillRect(0, 0, W, b);
     ctx.fillRect(0, H - b, W, b);
     ctx.fillRect(0, b, b, H - 2 * b);
     ctx.fillRect(W - b, b, b, H - 2 * b);
+    if (plain) return;
     function tick(along, from, to) {
       if (alongY) { ctx.moveTo(from, along); ctx.lineTo(to, along); } else { ctx.moveTo(along, from); ctx.lineTo(along, to); }
     }
@@ -490,7 +527,7 @@
     for (var i = last; i >= 0; i--) {
       var alpha = 1 - newer / GHOSTS_SHOWN - dim;
       if (alpha <= 0) break;
-      if (squares[i].tier === 1) shown.push({ p: squares[i].frames[0][j], alpha: alpha });
+      shown.push({ p: squares[i].frames[0][j], alpha: alpha });
       newer += arrived(i);
     }
     ctx.fillStyle = GHOST.fill;
@@ -640,7 +677,7 @@
     ctx.strokeStyle = OUTLINE_COLOR;
     ctx.lineWidth = 3;
     ctx.strokeRect(rect.x - grow, rect.y - grow, rect.w + 2 * grow, rect.h + 2 * grow);
-    if (at.square.tier === 1 && at.phase >= SPAWN && at.phase < FLY) {
+    if (at.phase >= SPAWN && at.phase < FLY) {
       ctx.globalAlpha = at.phase === SPAWN ? at.t : 1;
       ctx.fillStyle = BODY.fill;
       ctx.strokeStyle = "#fff";
@@ -670,29 +707,159 @@
     drawSim({ x: x, y: y, w: w, h: h }, state, 1 - smooth(clamp01((t - 0.1) / 0.6)), ms);
   }
 
-  function render(ms) {
-    var at = locate(ms), state = runState(at, ms), flying = state && at.phase === FLY;
+  function drawStage() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = LETTERBOX_BG;
     ctx.fillRect(0, 0, view.width, view.height);
     ctx.fillStyle = PAGE_BG;
     ctx.fillRect(view.stage.x, view.stage.y, view.stage.w, view.stage.h);
+  }
+
+  function render(ms) {
+    var at = locate(ms), state = runState(at, ms), flying = state && at.phase === FLY;
+    drawStage();
+    if (fast0.length && ms >= fast0[0].s) {
+      drawMap(at, ms);
+      drawFastFlights(ms);
+      drawFastSims(ms);
+      return;
+    }
     drawSim(view.sim, flying ? null : state, 1, ms);
     drawMap(at, ms);
     if (flying) drawFlight(state, at.t, ms);
   }
 
+  // ---- Level 1 at speed ----
+
+  // The full run from a point, kept for a while since a grid of them is drawn for a few frames.
+  var runCache = new Map();
+  function cachedRun(p) {
+    var run = runCache.get(p);
+    if (!run) {
+      if (runCache.size > 400) runCache.clear();
+      runCache.set(p, run = runFrom(p.u, p.v));
+    }
+    return run;
+  }
+  function posesPart(p, f) {
+    var run = p.frames ? p : cachedRun(p);
+    return posesAt(run, Math.min(1, f) * run.steps);
+  }
+
+  // The last of a list of { s, d } started by ms, and the last finished.
+  function current(list, ms) {
+    var now = null, done = null;
+    for (var k = 0; k < list.length && list[k].s <= ms; k++) {
+      if (ms < list[k].s + list[k].d) now = list[k];
+      else done = list[k];
+    }
+    return { now: now, done: done };
+  }
+
+  // Small sim (i, j) of the BLOCK x BLOCK grid over the sim, its share of the way there at e.
+  function smallSim(i, j, e) {
+    var r = view.sim, cw = r.w / BLOCK, ch = r.h / BLOCK, gap = SMALL_SIM_GAP * cw;
+    var to = { x: r.x + i * cw + gap / 2, y: r.y + j * ch + gap / 2, w: cw - gap, h: ch - gap };
+    return { x: r.x + (to.x - r.x) * e, y: r.y + (to.y - r.y) * e, w: r.w + (to.w - r.w) * e, h: r.h + (to.h - r.h) * e };
+  }
+  function blockPoint(block, i, j) {
+    var x = block.i + i, y = block.j + j;
+    return x < NX && y < NY ? lattice[y * NX + x] : null;
+  }
+
+  // A sim in rect, its frame the color of the last run, the ball where this run is. Small ones keep the big one's
+  // line widths, so they read as the same picture shrunk.
+  function drawFastSim(rect, color, poses, gridAlpha, ballAlpha, small) {
+    var px = view.px, k = rect.w / W;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.beginPath();
+    ctx.rect(rect.x, rect.y, rect.w, rect.h);
+    ctx.clip();
+    ctx.fillStyle = color || FRAME_BG;
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * rect.x, dpr * rect.y);
+    if (gridAlpha > 0) {
+      ctx.globalAlpha = gridAlpha;
+      drawGrid(px);
+      ctx.globalAlpha = 1;
+    }
+    drawKeyBorder(px, small);
+    scene.bodies.forEach(function (spec, j) {
+      if (spec.isAnchored) drawBall(spec, spec, px, 1);
+      else if (poses && ballAlpha > 0) {
+        ctx.globalAlpha = ballAlpha;
+        drawBall(spec, poses[j], px, 1);
+        ctx.globalAlpha = 1;
+      }
+    });
+    ctx.restore();
+  }
+
+  function drawFastSims(ms) {
+    var runs = current(fast0.concat(fast.runs), Math.min(ms, fast.switchAt - 1e-6)), last = runs.done || runs.now;
+    if (ms < fast.switchAt) {
+      var now = runs.now;
+      drawFastSim(view.sim, runs.done && runs.done.p.color, now && posesPart(now.p, (ms - now.s) / now.d), 1, 1, false);
+      return;
+    }
+    // Split into the grid, the balls of the first block coming in, then each block's runs; empty once level 1 is in.
+    var e = easeInOut(clamp01((ms - fast.switchAt) / GRID_MS)), blocks = current(fast.blocks, ms), done = ms >= fullAt[1];
+    var shown = blocks.now || (ms < fast.switchAt + GRID_MS ? fast.blocks[0] : null), lastBlock = blocks.done;
+    for (var j = 0; j < BLOCK; j++) {
+      for (var i = 0; i < BLOCK; i++) {
+        var p = shown && blockPoint(shown, i, j), q = lastBlock && blockPoint(lastBlock, i, j);
+        var f = blocks.now ? (ms - shown.s) / shown.d : 0;
+        drawFastSim(smallSim(i, j, e), done ? null : q ? q.color : last && last.p.color, !done && p && posesPart(p, f), 1 - 4 * e, blocks.now ? 1 : e, e > 0.5);
+      }
+    }
+  }
+
+  // A color shrinking from rect a into rect b.
+  function flyColor(a, b, color, e) {
+    var w = a.w * Math.pow(b.w / a.w, e), h = a.h * Math.pow(b.h / a.h, e);
+    ctx.fillStyle = color;
+    ctx.fillRect(a.x + a.w / 2 + (b.x + b.w / 2 - a.x - a.w / 2) * e - w / 2, a.y + a.h / 2 + (b.y + b.h / 2 - a.y - a.h / 2) * e - h / 2, w, h);
+  }
+  // Every color on its way, newest on top: single runs from the sim, blocks from the grid.
+  function drawFastFlights(ms) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    function flying(list, draw) {
+      list.forEach(function (f) {
+        var e = (ms - f.s - f.d) / FAST_FLY_MS;
+        if (e >= 0 && e < 1) draw(f, easeInOut(e));
+      });
+    }
+    flying(fast0, function (f, e) { flyColor(view.sim, pixelRect(f.p, LEVELS[0]), f.p.color, e); });
+    flying(fast.runs, function (f, e) { flyColor(view.sim, pixelRect(f.p, LEVELS[1]), f.p.color, e); });
+    flying(fast.blocks, function (f, e) {
+      for (var j = 0; j < BLOCK; j++) {
+        for (var i = 0; i < BLOCK; i++) {
+          var p = blockPoint(f, i, j);
+          if (p) flyColor(smallSim(i, j, 1), pixelRect(p, LEVELS[1]), p.color, e);
+        }
+      }
+    });
+  }
+
   // ---- Stepping ----
 
-  // Each click or space press plays on to the next stop: for each of the first two squares the outline, the run,
-  // the color, the move to the map; then the rest of level 0; the shrink to level 1, then its squares; then each
-  // level after, a shrink and its pixels at once, the finest ones fading in. Presses while it plays are ignored.
-  var stops = [];
-  squares.slice(0, 2).forEach(function (sq) {
-    stops.push(sq.phaseStart[SPAWN], sq.phaseStart[POINT], sq.phaseStart[FLY], sq.end);
-  });
-  stops.push(fullAt[0], fullAt[0] + SHRINK_MS, fullAt[1]);
-  stops.push.apply(stops, fullAt.slice(2));
+  // Each click or space press plays on to the next stop: for each of the first two squares the outline, the ball
+  // coming in (second square only), the run, the color, the move to the map; then the rest of level 0; the shrink to
+  // level 1, then its fast runs, which a press while they play turns into blocks; then each level after, a shrink
+  // and its pixels at once, the finest ones fading in. Other presses while it plays are ignored.
+  function stopTimes() {
+    var stops = [];
+    squares.slice(0, 2).forEach(function (sq) {
+      stops.push(sq.phaseStart[SPAWN]);
+      if (sq.phaseMs[SPAWN]) stops.push(sq.phaseStart[RUN]);
+      stops.push(sq.phaseStart[POINT], sq.phaseStart[FLY], sq.end);
+    });
+    stops.push(fullAt[0], fullAt[0] + SHRINK_MS);
+    stops.push.apply(stops, fullAt.slice(1));
+    return stops;
+  }
+  var stops = stopTimes();
 
   // The clock holds through hidden tabs and long frames, so no square is skipped.
   var clock = -1, stopIndex = -1, lastFrame = 0, playing = false;
@@ -709,6 +876,11 @@
     else playing = false;
   }
   function advance() {
+    if (playing && fast.switchAt === Infinity && clock >= fast.start && clock < fullAt[1]) {
+      scheduleFast(clock);
+      stops = stopTimes();
+      return;
+    }
     if (playing || stopIndex === stops.length - 1) return;
     stopIndex++;
     playing = true;

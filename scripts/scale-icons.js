@@ -1,0 +1,133 @@
+// CPAL-1.0 License. See chaosaccelerator.com/license.html
+
+// Drawings of things for scale, for the tutorials. Each draws into a box one unit wide and `aspect` tall, y down,
+// with the colors it is given.
+(function (global) {
+  "use strict";
+
+  // Icons drawn from their own path data:
+  //   Banana by karsa-mistmere, https://github.com/lucide-icons/lucide/blob/main/icons/banana.svg (ISC, from Lucide,
+  //   Copyright (c) 2026 Lucide Icons and Contributors)
+  //   Ant by framework7io, https://www.svgrepo.com/svg/437376/ant (MIT, from Framework7 Icons,
+  //   Copyright (c) 2016 Vladimir Kharlampidi, https://github.com/framework7io/framework7-icons)
+  //   Virus by healthicons, https://www.svgrepo.com/svg/326439/virus (CC0, from Health Icons by Resolve to Save Lives,
+  //   https://github.com/resolvetosavelives/healthicons/blob/main/public/icons/svg/filled/symbols/virus.svg)
+  //   Close square by wangwenwang3, https://www.svgrepo.com/svg/543292/close-square (MIT, from Ant Design Icons,
+  //   Copyright (c) 2018-present Ant UED, https://github.com/ant-design/ant-design-icons)
+  /*! The ISC License, for the banana icon:
+   *
+   * Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby
+   * granted, provided that the above copyright notice and this permission notice appear in all copies.
+   *
+   * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING
+   * ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL,
+   * DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+   * WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE
+   * USE OR PERFORMANCE OF THIS SOFTWARE.
+   */
+  /*! The MIT License, for the ant and close square icons:
+   *
+   * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+   * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+   * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+   * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+   *
+   * The above copyright notice and this permission notice shall be included in all copies or substantial portions
+   * of the Software.
+   *
+   * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+   * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+   * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+   * IN THE SOFTWARE.
+   */
+  // Each icon is its drawing's bounds [x, y, width] in SVG units and paths of [fill, d, fill rule], then an optional
+  // round-capped outline over them; a null fill or outline color uses the caller's first color. A second color,
+  // where given, backs the drawing: every contour filled and ringed in it.
+  var BANANA_BODY = "M5.15 17.89c5.52-1.52 8.65-6.89 7-12C11.55 4 11.5 2 13 2c3.22 0 5 5.5 5 8 0 6.5-4.2 12-10.49 12C5.11 22 2 22 2 20c0-1.5 1.14-1.55 3.15-2.11";
+  var BANANA_ICON = { bounds: [1, 1, 22], paths: [["#FCD53F", BANANA_BODY + "Z"]],
+    outline: { width: 2, color: null, paths: ["M4 13c3.5-2 8-2 10 2a5.5 5.5 0 0 1 8 5", BANANA_BODY] } };
+  var ANT_ICON = { bounds: [8.4635, 0.3898, 39.0717], paths: [
+    [null, "M 12.3320 54.5664 C 13.4336 54.5664 14.2539 53.7695 14.0430 52.4336 L 12.3320 41.2070 C 12.0976 39.8008 12.5898 39.1679 14.2070 38.7226 L 16.0117 38.2305 C 15.7305 39.0977 15.5898 40.0820 15.5898 41.2070 C 15.5898 48.8711 21.3789 55.9961 27.9883 55.9961 C 34.6211 55.9961 40.4101 48.8711 40.4101 41.2070 C 40.4101 40.0820 40.2695 39.0977 39.9883 38.2305 L 41.7930 38.7226 C 43.4101 39.1679 43.9023 39.8008 43.6679 41.2070 L 41.9570 52.4336 C 41.7461 53.7695 42.5664 54.5664 43.6679 54.5664 C 44.8164 54.5664 45.3320 53.8633 45.5195 52.6914 L 47.4414 40.5274 C 47.8867 37.7852 46.7617 36.3086 43.7617 35.5820 L 33.4023 33.1211 L 33.4023 32.8867 C 34.4101 32.3945 35.1133 31.4570 35.4883 30.3555 L 42.3554 29.3477 C 45.2852 28.9492 46.5976 27.3086 46.5976 24.4258 L 46.5976 16.3164 C 46.5976 15.1679 45.9414 14.5117 44.8164 14.5117 C 43.6914 14.5117 43.0352 15.1914 43.0352 16.3164 L 43.0352 23.6992 C 43.0352 25.3633 42.1445 25.8789 40.6211 26.1133 L 35.4883 26.8399 C 35.2305 26.1133 34.7617 25.4805 34.1289 25.0352 L 34.1289 24.8008 C 38.1367 24.0977 40.1289 21.6601 40.1289 18.0977 C 40.1289 15.0977 39.0273 12.3555 37.1992 10.2226 L 37.3867 10.0820 C 39.6601 8.4414 40.0820 6.0274 38.6054 3.4258 L 37.2226 1.1523 C 36.7773 .3555 36.2617 .39 35.5352 .39 C 34.5742 .39 33.8476 .7070 33.8476 1.6211 C 33.8476 2.0430 33.9179 2.2774 34.1758 2.7461 L 35.3945 4.5977 C 36.2148 5.9336 36.1211 7.0586 34.9492 7.9023 L 34.7617 8.0195 C 32.8164 6.7070 30.4961 5.9336 27.9883 5.9336 C 25.5273 5.9336 23.2070 6.6836 21.2852 7.9961 L 21.1445 7.9023 C 19.9726 7.0586 19.8789 5.9336 20.6992 4.5977 L 21.9179 2.7461 C 22.1758 2.2774 22.2461 2.0430 22.2461 1.6211 C 22.2461 .7070 21.5195 .39 20.5586 .39 C 19.8320 .39 19.3164 .3555 18.8711 1.1523 L 17.4883 3.4258 C 16.0117 6.0274 16.4336 8.4414 18.7070 10.0820 L 18.8242 10.1758 C 16.9726 12.3086 15.8476 15.0977 15.8476 18.0977 C 15.8476 21.6601 17.8632 24.0977 21.8711 24.8008 L 21.8711 25.0352 C 21.2383 25.4805 20.7695 26.1133 20.5117 26.8399 L 15.3789 26.1133 C 13.8320 25.8789 12.9648 25.3633 12.9648 23.6992 L 12.9648 16.3164 C 12.9648 15.1914 12.3086 14.5117 11.1836 14.5117 C 10.0586 14.5117 9.4023 15.1679 9.4023 16.3164 L 9.4023 24.4258 C 9.4023 27.3086 10.7148 28.9492 13.6445 29.3477 L 20.5117 30.3555 C 20.8867 31.4570 21.5898 32.3945 22.5976 32.8867 L 22.5976 33.1211 L 12.2383 35.5820 C 9.2148 36.3086 8.1133 37.7852 8.5586 40.5274 L 10.4805 52.6914 C 10.6445 53.8633 11.1836 54.5664 12.3320 54.5664 Z M 23.7695 21.3555 C 21.2148 21.3555 19.7148 20.1133 19.7148 17.9570 C 19.7148 13.5977 23.6054 9.8242 27.9883 9.8242 C 32.3945 9.8242 36.2852 13.5977 36.2852 17.9570 C 36.2852 20.1133 34.7852 21.3555 32.2305 21.3555 Z M 23.7461 28.4101 C 23.7461 26.2539 25.0586 25.0117 27.3320 25.0117 L 28.6914 25.0117 C 30.9414 25.0117 32.2305 26.2539 32.2305 28.4101 C 32.2305 31.0586 30.4258 33.3086 28.2695 33.3086 L 27.7305 33.3086 C 25.5742 33.3086 23.7461 31.0586 23.7461 28.4101 Z M 27.9883 52.0820 C 23.1601 52.0820 19.4101 46.4102 19.4101 41.6992 C 19.4101 38.5586 21.2383 36.6601 24.7539 36.6601 L 31.2461 36.6601 C 34.7617 36.6601 36.5664 38.5586 36.5664 41.6992 C 36.5664 46.4102 32.8398 52.0820 27.9883 52.0820 Z"],
+  ] };
+  var VIRUS_ICON = { bounds: [4, 4, 40], paths: [
+    [null, "M14.8323 13.4187C17.0529 11.4931 19.8857 10.2549 22.9997 10.0352V12C22.9997 12.5523 23.4475 13 23.9997 13C24.552 13 24.9997 12.5523 24.9997 12V10.0352C28.1136 10.2549 30.9463 11.493 33.1669 13.4184L31.7779 14.8074C31.3874 15.1979 31.3874 15.8311 31.7779 16.2216C32.1685 16.6121 32.8016 16.6121 33.1921 16.2216L34.5811 14.8326C36.5067 17.0532 37.7448 19.886 37.9646 23H35.9997C35.4475 23 34.9997 23.4477 34.9997 24C34.9997 24.5523 35.4475 25 35.9997 25H37.9646C37.7448 28.1139 36.5067 30.9466 34.5813 33.1672L33.1921 31.7781C32.8016 31.3876 32.1685 31.3876 31.7779 31.7781C31.3874 32.1686 31.3874 32.8018 31.7779 33.1923L33.167 34.5814C30.9465 36.5069 28.1137 37.7451 24.9997 37.9648V36C24.9997 35.4477 24.552 35 23.9997 35C23.4475 35 22.9997 35.4477 22.9997 36V37.9648C19.8859 37.7451 17.0532 36.507 14.8327 34.5816L16.2216 33.1927C16.6121 32.8022 16.6121 32.1691 16.2216 31.7785C15.8311 31.388 15.1979 31.388 14.8074 31.7785L13.4184 33.1674C11.4929 30.9468 10.2547 28.114 10.0349 25H11.9997C12.552 25 12.9997 24.5523 12.9997 24C12.9997 23.4477 12.552 23 11.9997 23H10.0349C10.2547 19.8861 11.4927 17.0535 13.4181 14.8329L14.8074 16.2221C15.1979 16.6126 15.831 16.6126 16.2216 16.2221C16.6121 15.8316 16.6121 15.1984 16.2216 14.8079L14.8323 13.4187ZM19.9998 25C21.1043 25 21.9998 25.8954 21.9998 27C21.9998 28.1046 21.1043 29 19.9998 29C18.8952 29 17.9998 28.1046 17.9998 27C17.9998 25.8954 18.8952 25 19.9998 25ZM24.9998 19C24.9998 17.8954 24.1043 17 22.9998 17C21.8952 17 20.9998 17.8954 20.9998 19C20.9998 20.1046 21.8952 21 22.9998 21C24.1043 21 24.9998 20.1046 24.9998 19ZM28.9998 24C30.1043 24 30.9998 24.8954 30.9998 26C30.9998 27.1046 30.1043 28 28.9998 28C27.8952 28 26.9998 27.1046 26.9998 26C26.9998 24.8954 27.8952 24 28.9998 24Z", "evenodd"],
+    [null, "M20.9998 5C20.9998 4.44772 21.4475 4 21.9998 4H25.9998C26.552 4 26.9998 4.44772 26.9998 5C26.9998 5.55228 26.552 6 25.9998 6H24.9998V8C24.9998 8.55228 24.552 9 23.9998 9C23.4475 9 22.9998 8.55228 22.9998 8V6H21.9998C21.4475 6 20.9998 5.55228 20.9998 5Z", "evenodd"],
+    [null, "M23.9998 39C24.552 39 24.9998 39.4477 24.9998 40V42H25.9998C26.552 42 26.9998 42.4477 26.9998 43C26.9998 43.5523 26.552 44 25.9998 44H21.9998C21.4475 44 20.9998 43.5523 20.9998 43C20.9998 42.4477 21.4475 42 21.9998 42H22.9998V40C22.9998 39.4477 23.4475 39 23.9998 39Z", "evenodd"],
+    [null, "M12.6861 39.5567C12.2956 39.9472 11.6624 39.9472 11.2719 39.5567L8.44347 36.7283C8.05295 36.3378 8.05295 35.7046 8.44347 35.3141C8.83399 34.9236 9.46716 34.9236 9.85768 35.3141L10.5648 36.0212L11.979 34.607C12.3695 34.2164 13.0027 34.2164 13.3932 34.607C13.7837 34.9975 13.7837 35.6307 13.3932 36.0212L11.979 37.4354L12.6861 38.1425C13.0766 38.533 13.0766 39.1662 12.6861 39.5567Z", "evenodd"],
+    [null, "M34.6064 13.3938C34.2159 13.0032 34.2159 12.3701 34.6064 11.9796L36.0206 10.5653L35.3135 9.85823C34.923 9.46771 34.923 8.83454 35.3135 8.44402C35.7041 8.0535 36.3372 8.0535 36.7277 8.44402L39.5562 11.2724C39.9467 11.663 39.9467 12.2961 39.5562 12.6867C39.1656 13.0772 38.5325 13.0772 38.142 12.6867L37.4348 11.9796L36.0206 13.3938C35.6301 13.7843 34.9969 13.7843 34.6064 13.3938Z", "evenodd"],
+    [null, "M4.99976 27C4.44747 27 3.99976 26.5523 3.99976 26V22C3.99976 21.4477 4.44747 21 4.99976 21C5.55204 21 5.99976 21.4477 5.99976 22V23H7.99976C8.55204 23 8.99976 23.4477 8.99976 24C8.99976 24.5523 8.55204 25 7.99976 25H5.99976V26C5.99976 26.5523 5.55204 27 4.99976 27Z", "evenodd"],
+    [null, "M38.9998 24C38.9998 23.4477 39.4475 23 39.9998 23H41.9998V22C41.9998 21.4477 42.4475 21 42.9998 21C43.552 21 43.9998 21.4477 43.9998 22V26C43.9998 26.5523 43.552 27 42.9998 27C42.4475 27 41.9998 26.5523 41.9998 26V25H39.9998C39.4475 25 38.9998 24.5523 38.9998 24Z", "evenodd"],
+    [null, "M8.44341 12.6866C8.05288 12.2961 8.05288 11.6629 8.44341 11.2724L11.2718 8.44396C11.6624 8.05343 12.2955 8.05343 12.686 8.44396C13.0766 8.83448 13.0766 9.46765 12.686 9.85817L11.9789 10.5653L13.3932 11.9795C13.7837 12.37 13.7837 13.0032 13.3932 13.3937C13.0026 13.7842 12.3695 13.7842 11.9789 13.3937L10.5647 11.9795L9.85762 12.6866C9.46709 13.0771 8.83393 13.0771 8.44341 12.6866Z", "evenodd"],
+    [null, "M34.6064 34.6069C34.9969 34.2164 35.63 34.2164 36.0206 34.6069L37.4348 36.0211L38.1419 35.314C38.5324 34.9235 39.1656 34.9235 39.5561 35.314C39.9466 35.7045 39.9466 36.3377 39.5561 36.7282L36.7277 39.5567C36.3371 39.9472 35.704 39.9472 35.3135 39.5567C34.9229 39.1661 34.9229 38.533 35.3135 38.1424L36.0206 37.4353L34.6064 36.0211C34.2158 35.6306 34.2158 34.9974 34.6064 34.6069Z", "evenodd"],
+  ] };
+  var CLOSE_ICON = { bounds: [112, 112, 800], paths: [
+    [null, "M880 112c17.7 0 32 14.3 32 32v736c0 17.7-14.3 32-32 32H144c-17.7 0-32-14.3-32-32V144c0-17.7 14.3-32 32-32z m-40 72H184v656h656V184zM640.013 338.826c0.023 0.007 0.042 0.018 0.083 0.059l45.02 45.019c0.04 0.04 0.05 0.06 0.058 0.083a0.118 0.118 0 0 1 0 0.07c-0.007 0.022-0.018 0.041-0.059 0.082L557.254 512l127.861 127.862a0.268 0.268 0 0 1 0.05 0.06l0.009 0.023a0.118 0.118 0 0 1 0 0.07c-0.007 0.022-0.018 0.041-0.059 0.082l-45.019 45.02c-0.04 0.04-0.06 0.05-0.083 0.058a0.118 0.118 0 0 1-0.07 0c-0.022-0.007-0.041-0.018-0.082-0.059L512 557.254 384.14 685.115c-0.042 0.041-0.06 0.052-0.084 0.059a0.118 0.118 0 0 1-0.07 0c-0.022-0.007-0.041-0.018-0.082-0.059l-45.02-45.019a0.199 0.199 0 0 1-0.058-0.083 0.118 0.118 0 0 1 0-0.07c0.007-0.022 0.018-0.041 0.059-0.082L466.745 512l-127.86-127.86a0.268 0.268 0 0 1-0.05-0.061l-0.009-0.023a0.118 0.118 0 0 1 0-0.07c0.007-0.022 0.018-0.041 0.059-0.082l45.019-45.02c0.04-0.04 0.06-0.05 0.083-0.058a0.118 0.118 0 0 1 0.07 0c0.022 0.007 0.041 0.018 0.082 0.059L512 466.745l127.862-127.86c0.04-0.041 0.06-0.052 0.083-0.059a0.118 0.118 0 0 1 0.07 0z"],
+  ] };
+
+  var RING = 0.07; // a backing's ring around the drawing, as a share of the icon's width
+  function drawIcon(g, icon, c) {
+    icon.shapes = icon.shapes || icon.paths.map(function (p) { return new Path2D(p[1]); });
+    icon.outlines = icon.outline ? icon.outlines || icon.outline.paths.map(function (d) { return new Path2D(d); }) : null;
+    g.scale(1 / icon.bounds[2], 1 / icon.bounds[2]);
+    g.translate(-icon.bounds[0], -icon.bounds[1]);
+    g.lineCap = g.lineJoin = "round";
+    if (c[1]) {
+      icon.contours = icon.contours || [].concat.apply([], icon.paths.map(function (p) {
+        return p[1].split(/(?=M)/).map(function (d) { return new Path2D(d); });
+      }));
+      var ring = 2 * RING * icon.bounds[2];
+      g.fillStyle = g.strokeStyle = c[1];
+      g.lineWidth = ring;
+      icon.contours.forEach(function (shape) { g.fill(shape); g.stroke(shape); });
+      g.lineWidth = ring + (icon.outline ? icon.outline.width : 0);
+      (icon.outlines || []).forEach(function (shape) { g.stroke(shape); });
+    }
+    icon.paths.forEach(function (p, i) {
+      g.fillStyle = p[0] || c[0];
+      g.fill(icon.shapes[i], p[2] || "nonzero");
+    });
+    if (!icon.outlines) return;
+    g.strokeStyle = icon.outline.color || c[0];
+    g.lineWidth = icon.outline.width;
+    icon.outlines.forEach(function (shape) { g.stroke(shape); });
+  }
+
+  // Helium: two protons (with a plus) and two neutrons, back to front, in colors [proton, neutron, outline].
+  function drawNucleus(g, c) {
+    g.strokeStyle = c[2];
+    g.lineCap = "round";
+    [[0.71, 0.29, 0], [0.30, 0.33, 1], [0.29, 0.70, 0], [0.70, 0.66, 1]].forEach(function (p) {
+      disc(g, p[0], p[1], 0.28, c[p[2]]);
+      g.lineWidth = 0.02;
+      g.stroke();
+      if (p[2]) return;
+      g.lineWidth = 0.035;
+      g.beginPath();
+      g.moveTo(p[0] - 0.1, p[1]);
+      g.lineTo(p[0] + 0.1, p[1]);
+      g.moveTo(p[0], p[1] - 0.1);
+      g.lineTo(p[0], p[1] + 0.1);
+      g.stroke();
+    });
+  }
+
+  function disc(g, x, y, r, color) {
+    g.fillStyle = color;
+    g.beginPath();
+    g.arc(x, y, r, 0, 2 * Math.PI);
+    g.fill();
+  }
+
+  function icon(drawing, aspect) {
+    return { aspect: aspect, draw: function (g, c) { drawIcon(g, drawing, c); } };
+  }
+  global.ScaleIcons = {
+    banana: icon(BANANA_ICON, 1),
+    ant: icon(ANT_ICON, 55.6063 / 39.0717),
+    virus: icon(VIRUS_ICON, 1),
+    closeButton: icon(CLOSE_ICON, 1),
+    nucleus: { aspect: 1, draw: drawNucleus },
+    NUCLEUS_COLORS: ["#e8504a", "#3fca4f", "#1a1a1a"],
+  };
+})(window);
