@@ -9108,8 +9108,18 @@
   // Float32 needs the sliced programs and they are still building: the grid draws NOTHING meanwhile.
   function f32SlicedPending() {
     if (effectivePrecision() !== "f32" || !f32NeedsSlicing()) return false;
-    var entry = playbackGpu.programs.f32;
-    return !entry || entry.status === "building";
+    return f32SlicedBuild().status === "building";
+  }
+  // The float32 sliced programs' build, started here if it hasn't been.
+  function f32SlicedBuild() {
+    if (!playbackGpu.programs.f32) {
+      try {
+        playbackGpu.programs.f32 = startPlaybackBuild("f32");
+      } catch (err) {
+        playbackGpu.programs.f32 = { status: "failed", programs: null };
+      }
+    }
+    return playbackGpu.programs.f32;
   }
 
   // Named state-texture pairs: "ladder" (the tile in flight, lives across frames), "sampler" (measurements, start
@@ -9310,13 +9320,7 @@
     if (!hasFloatColorBuffer) return null;
     if (precision === "f32") {
       if (!f32NeedsSlicing()) return null;
-      if (!playbackGpu.programs.f32) {
-        try {
-          playbackGpu.programs.f32 = startPlaybackBuild("f32");
-        } catch (err) {
-          playbackGpu.programs.f32 = { status: "failed", programs: null };
-        }
-      }
+      f32SlicedBuild();
     }
     var entry = playbackGpu.programs[precision];
     if (!entry || entry.status !== "ready") return null;

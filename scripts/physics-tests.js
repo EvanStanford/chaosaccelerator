@@ -11,6 +11,10 @@
   function addTest(name, bugRef, fn) {
     TESTS.push({ name: name, bugRef: bugRef, fn: fn });
   }
+  // fn(done) calls done({ pass, detail }) later. These run one at a time, after the others.
+  function addAsyncTest(name, bugRef, fn) {
+    TESTS.push({ name: name, bugRef: bugRef, fn: fn, async: true });
+  }
 
   function dist(ax, ay, bx, by) { return Math.hypot(bx - ax, by - ay); }
 
@@ -7693,6 +7697,31 @@
     }
   );
 
+  addAsyncTest(
+    "Map: a float32 run too long for one draw still renders",
+    "The map stayed on \"Preparing a heavy scene\" because nothing started the sliced programs' build.",
+    function (done) {
+      var frame = document.createElement("iframe");
+      frame.style.cssText = "position:fixed;right:0;bottom:0;width:320px;height:240px;border:0;opacity:0.01;pointer-events:none";
+      frame.src = "chaos.html?v=m337#map/v:1.0,body:ci:-190.6933:87.7317:0:45:100.7666:178.127;" +
+        "ci:-26.39:-225.5231:0:45:-216.1915:-1.1083;ci:137.8631:88.2791:0:45:118.4853:-174.5924;ci:-28.7845:-24.259:0:5," +
+        "xinp:3.vx,yinp:3.vy,outp:0.3.dist,edge:infi,mgrv:t,coll:f,asub:t,frmw:1487,frmh:1080,zoom:6.9";
+      document.body.appendChild(frame);
+      var startedAt = performance.now(), sawHeavy = false;
+      var timer = setInterval(function () {
+        var doc = frame.contentDocument;
+        var status = doc && doc.getElementById("grid-status"), label = doc && doc.getElementById("render-progress-label");
+        if (status && /heavy scene/.test(status.textContent)) sawHeavy = true;
+        var text = label ? label.textContent : "no map";
+        var drawn = /Antialiasing|Complete/.test(text), seconds = (performance.now() - startedAt) / 1000;
+        if (!drawn && seconds < 40) return;
+        clearInterval(timer);
+        frame.remove();
+        done({ pass: drawn, detail: text + " after " + seconds.toFixed(1) + " s, " + (sawHeavy ? "sliced" : "not seen waiting for the sliced build") });
+      }, 50);
+    }
+  );
+
   // ---- Runner / report rendering ----
 
   function renderRow(tbody, name, bugRef, outcome) {
@@ -7720,14 +7749,16 @@
 
     // `only` runs just the tests whose name contains it (case-insensitive): physics-tests.html?only=spring.
     // The summary says how many were left out, so a filtered pass can't pass for a clean bill.
+  var runId = 0;
   function runAll(only) {
+    var thisRun = ++runId;
     var tbody = document.querySelector("#results tbody");
     tbody.innerHTML = "";
     var passCount = 0;
     var needle = only ? String(only).toLowerCase() : "";
     var selected = TESTS.filter(function (t) { return !needle || t.name.toLowerCase().indexOf(needle) !== -1; });
 
-    selected.forEach(function (t) {
+    selected.filter(function (t) { return !t.async; }).forEach(function (t) {
       var outcome;
       try {
         outcome = t.fn();
@@ -7737,10 +7768,25 @@
       if (renderRow(tbody, t.name, t.bugRef, outcome)) passCount++;
     });
 
-    updateSummary(passCount, selected.length);
-    if (selected.length !== TESTS.length) {
-      document.getElementById("summary").textContent += " (only \"" + only + "\": " + (TESTS.length - selected.length) + " not run)";
+    var waiting = selected.filter(function (t) { return t.async; });
+    function runNextAsync() {
+      if (thisRun !== runId) return;
+      var t = waiting.shift();
+      if (!t) { finish(); return; }
+      document.getElementById("summary").textContent = "Running: " + t.name;
+      t.fn(function (outcome) {
+        if (thisRun !== runId) return;
+        if (renderRow(tbody, t.name, t.bugRef, outcome)) passCount++;
+        runNextAsync();
+      });
     }
+    function finish() {
+      updateSummary(passCount, selected.length);
+      if (selected.length !== TESTS.length) {
+        document.getElementById("summary").textContent += " (only \"" + only + "\": " + (TESTS.length - selected.length) + " not run)";
+      }
+    }
+    runNextAsync();
   }
 
     // gridResidualAtPoint and cpuStateAt are exported because they are the only way to compare a shader
