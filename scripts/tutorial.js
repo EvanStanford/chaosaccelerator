@@ -23,12 +23,13 @@
   var SHRINK_MS = 1200; // each shrink of the pixels
   // Level 0: the first PLAYED squares one after another at 1x, then fast runs from FAST_FIRST_MS long, each
   // FAST_GROWTH times shorter than the last, their colors flying to the map while the next ones run.
-  var PLAYED = 2, FAST_FIRST_MS = 400, FAST_GROWTH = 1.1;
-  // Fast runs: level 1 takes FAST_ROW_MS a row, and each color flies FAST_FLY_MS. Once the viewer moves on, the sim
-  // splits into BLOCK x BLOCK small ones over GRID_MS, each grid of runs flying to a block, BLOCK_SLOWER times as
-  // long apart as single runs.
+  var PLAYED = 3, FAST_FIRST_MS = 400, FAST_GROWTH = 1.1;
+  // Fast runs: level 1 takes FAST_ROW_MS a row, and each color flies FAST_FLY_MS. At a press no more start, and once
+  // the last color lands the sim splits into BLOCK x BLOCK small ones over GRID_MS, each grid of runs flying to a
+  // block, BLOCK_SLOWER times as long apart as single runs.
   var FAST_ROW_MS = 1000, FAST_FLY_MS = 550, GRID_MS = 700, BLOCK = 8, BLOCK_SLOWER = 4;
   var SMALL_SIM_GAP = 0.2; // space between the small sims, in their widths
+  var START_AT_SHRINK = false; // true opens with level 0 filled in, ready for the first shrink
 
   var STAGE_ASPECT = 16 / 9; // the picture's shape, black bars around it in a window of any other
   var LETTERBOX_BG = "#000", PAGE_BG = "#14161c", FRAME_BG = "#0c0d11";
@@ -36,10 +37,11 @@
   var GHOST = { fill: "#a9aeb9", stroke: "#cfd3db" };
   var GHOST_SCALE = 1, GHOSTS_SHOWN = 5, GHOST_FADE_MS = 400; // the ball's size; about 5 at once
   var GHOSTS_GONE_AFTER = 20; // squares until no ghost shows at all
+  var TRAIL_COLOR = "#d3ddff", TRAIL_CASING = "rgba(0,0,0,0.55)", TRAIL_PX = 3;
   var OUTLINE_COLOR = "#ffcf4d";
   var GRID_STEP = 50, GRID_COLOR = "rgba(255,255,255,0.05)";
   var KEY_BORDER_PX = 10, KEY_STOPS = 24;
-  var SPOT_RING_PX = 45; // how far the rings around the edge mark spread
+  var SPOT_RING_PX = 45; // how far the ring around the edge mark spreads
 
   var link = ShareUrl.decode(LINK);
   var scene = PhysicsCoords.toEngineJSON(link.scene, link.scene);
@@ -158,10 +160,10 @@
 
   // Every square shown on the left, and every pixel; shownAt is when one is on the map.
   var total = 0, squares = [], pixels = [];
-  function play(run, level, speed, rings) {
+  function play(run, level, speed, ring) {
     run.level = level;
     run.speed = speed;
-    run.rings = rings;
+    run.ring = ring;
     // The first square's ball is in from the start, so it has no spawn.
     run.early = squares.length < 1;
     // phaseMs at 1x, phaseStart on the real clock.
@@ -199,6 +201,12 @@
   playLevel(spiralOrder(COLUMNS, ROWS, START_COL, START_ROW).map(function (cell) { return { u: cell.col + 0.5, v: cell.row + 0.5 }; }));
   fullAt.push(total);
   total += SHRINK_MS;
+  // Where each level 0 run started, when, and how long its ghost takes to count as the newest.
+  var starts = squares.map(function (sq) {
+    return { at: sq.phaseStart[RUN], ms: GHOST_FADE_MS / sq.speed, p: sq.frames[0][scene.xInput.body] };
+  }).concat(fast0.map(function (f) {
+    return { at: f.s, ms: f.d, p: f.p.frames[0][scene.xInput.body] };
+  }));
   function latticeSize(level) {
     return { x: Math.round(COLUMNS / LEVELS[level].w) + 1, y: Math.round(ROWS / LEVELS[level].h) + 1 };
   }
@@ -218,29 +226,32 @@
       pixels.push(lattice[j * NX + i]);
     }
   }
-  var fast = { start: total, switchAt: Infinity, runs: [], blocks: [] };
-  // Times every level 1 pixel for a switch to blocks at switchAt (Infinity for none), and every level after.
-  function scheduleFast(switchAt) {
+  var fast = { start: total, stopAt: Infinity, switchAt: Infinity, runs: [], blocks: [] };
+  // Times every level 1 pixel, and every level after, with no single runs starting from stopAt on (Infinity for all
+  // of them). The switch to blocks comes as the last color in flight lands.
+  function scheduleFast(stopAt) {
     var end = fast.start;
-    fast.switchAt = switchAt;
+    fast.stopAt = stopAt;
+    fast.switchAt = Infinity;
     fast.runs = [];
     fast.blocks = [];
     fastRows.forEach(function (row, r) {
       var d = FAST_ROW_MS / row.length;
       row.forEach(function (p, k) {
         var s = fast.start + r * FAST_ROW_MS + k * d;
-        p.shownAt = s < switchAt ? s + d + FAST_FLY_MS : Infinity;
-        if (s < switchAt) fast.runs.push({ s: s, d: d, p: p });
+        p.shownAt = s < stopAt ? s + d + FAST_FLY_MS : Infinity;
+        if (s < stopAt) fast.runs.push({ s: s, d: d, p: p });
       });
     });
     var left = pixels.filter(function (p) { return p.shownAt === Infinity; });
     if (left.length) {
+      fast.switchAt = fast.runs.length ? fast.runs[fast.runs.length - 1].p.shownAt : stopAt;
       var top = Math.min.apply(null, left.map(function (p) { return p.j; })), d = BLOCK_SLOWER * FAST_ROW_MS / NX;
       for (var a = top; a < NY; a += BLOCK) {
         for (var b = 0; b < NX; b += BLOCK) {
           var cells = left.filter(function (p) { return p.j >= a && p.j < a + BLOCK && p.i >= b && p.i < b + BLOCK; });
           if (!cells.length) continue;
-          var s = switchAt + GRID_MS + fast.blocks.length * d;
+          var s = fast.switchAt + GRID_MS + fast.blocks.length * d;
           cells.forEach(function (p) { p.shownAt = s + d + FAST_FLY_MS; });
           fast.blocks.push({ s: s, d: d, i: b, j: a });
         }
@@ -407,16 +418,16 @@
     });
   }
 
-  // The run on the left at `at`, or null between squares: poses, the ball's grow-in, ms since the edge mark, the fill.
+  // The run on the left at `at`, or null between squares: the steps reached, the ball's grow-in, ms since the edge mark, the fill.
   function runState(at, ms) {
     var first = squares[0];
-    if (ms < first.phaseStart[RUN]) return { square: first, poses: first.frames[0], grow: 1, spotMs: -1, fill: 0 };
+    if (ms < first.phaseStart[RUN]) return { square: first, s: 0, grow: 1, spotMs: -1, fill: 0 };
     var sq = at.square;
-    if (sq && at.phase === OUTLINE && sq.early) return { square: sq, poses: sq.frames[0], grow: overshoot(at.t), spotMs: -1, fill: 0 };
+    if (sq && at.phase === OUTLINE && sq.early) return { square: sq, s: 0, grow: overshoot(at.t), spotMs: -1, fill: 0 };
     if (!sq || at.phase === OUTLINE || at.phase === UNHIGHLIGHT) return null;
     return {
       square: sq,
-      poses: at.phase === RUN ? posesAt(sq, at.ms * RUN_SPEED / 1000 / DT) : at.phase === SPAWN ? sq.frames[0] : sq.final,
+      s: at.phase === RUN ? Math.min(sq.steps, at.ms * RUN_SPEED / 1000 / DT) : at.phase === SPAWN ? 0 : sq.steps,
       grow: at.phase === SPAWN ? overshoot(at.t) : 1,
       spotMs: at.phase >= POINT ? (sq.phaseStart[at.phase] - sq.phaseStart[POINT]) * sq.speed + at.ms : -1,
       fill: at.phase < FILL ? 0 : at.phase === FILL ? easeOut(at.t) : 1,
@@ -514,20 +525,19 @@
     ctx.stroke();
   }
 
-  // Light grey where the latest played runs started: each fades a step as a newer square comes in (over
-  // GHOST_FADE_MS at its speed) and is gone once GHOSTS_SHOWN have, and all fade with every square, gone after
-  // GHOSTS_GONE_AFTER.
+  // Light grey where the latest level 0 runs started: each fades a step as a newer run comes in and is gone once
+  // GHOSTS_SHOWN have, and all fade with every run, gone after GHOSTS_GONE_AFTER.
   function drawGhosts(ms, px) {
-    var j = scene.xInput.body, r = GHOST_SCALE * scene.bodies[j].radius, base = ctx.globalAlpha;
+    var r = GHOST_SCALE * scene.bodies[scene.xInput.body].radius, base = ctx.globalAlpha;
     var last = -1, newer = 0, shown = [];
-    while (last + 1 < squares.length && squares[last + 1].phaseStart[RUN] <= ms) last++;
+    while (last + 1 < starts.length && starts[last + 1].at <= ms) last++;
     if (last < 0) return;
-    function arrived(i) { return clamp01((ms - squares[i].phaseStart[RUN]) * squares[i].speed / GHOST_FADE_MS); }
+    function arrived(i) { return clamp01((ms - starts[i].at) / starts[i].ms); }
     var dim = Math.max(0, last - 1 + arrived(last)) / GHOSTS_GONE_AFTER;
     for (var i = last; i >= 0; i--) {
       var alpha = 1 - newer / GHOSTS_SHOWN - dim;
       if (alpha <= 0) break;
-      shown.push({ p: squares[i].frames[0][j], alpha: alpha });
+      shown.push({ p: starts[i].p, alpha: alpha });
       newer += arrived(i);
     }
     ctx.fillStyle = GHOST.fill;
@@ -543,12 +553,27 @@
     ctx.globalAlpha = base;
   }
 
-  // Where the ball crossed: a disc of the key's color over it, with rings going out from it if asked.
-  function drawSpot(p, radius, color, ms, px, rings) {
+  // The ball's path up to step s of its run, in the frame's units.
+  function drawTrail(run, s, width) {
+    if (!(s > 0)) return;
+    var end = posesAt(run, s)[output.body];
+    ctx.beginPath();
+    for (var k = 0; k < s && k < run.frames.length; k++) ctx.lineTo(run.frames[k][output.body].x, run.frames[k][output.body].y);
+    ctx.lineTo(end.x, end.y);
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = TRAIL_CASING;
+    ctx.lineWidth = 2 * width;
+    ctx.stroke();
+    ctx.strokeStyle = TRAIL_COLOR;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+
+  // Where the ball crossed: a disc of the key's color over it, with a ring going out from it if asked.
+  function drawSpot(p, radius, color, ms, px, ring) {
     ctx.lineWidth = 3 * px;
-    for (var ring = 0; rings && ring < 2; ring++) {
-      var u = (ms - 150 - 400 * ring) / 900;
-      if (u < 0 || u > 1) continue;
+    var u = (ms - 150) / 900;
+    if (ring && u >= 0 && u <= 1) {
       ctx.strokeStyle = "rgba(255,255,255," + (0.8 * (1 - u)).toFixed(3) + ")";
       ctx.beginPath();
       ctx.arc(p.x, p.y, radius + SPOT_RING_PX * px * easeOut(u), 0, 2 * Math.PI);
@@ -563,7 +588,7 @@
   }
 
   // The scene fitted in rect: the frame (in its run's color as far as the fill has spread), the grid and key,
-  // the runs' starts, the bodies, and the mark where the run crossed the edge. fade dims all but the color.
+  // the runs' starts, the trail, the bodies, and the mark where the run crossed the edge. fade dims all but the color.
   function drawSim(rect, state, fade, ms) {
     var px = view.px, k = Math.min(rect.w / W, rect.h / H);
     var frameAt = [dpr * k, 0, 0, dpr * k, dpr * (rect.x + (rect.w - W * k) / 2), dpr * (rect.y + (rect.h - H * k) / 2)];
@@ -586,9 +611,11 @@
     drawGrid(px);
     drawKeyBorder(px);
     drawGhosts(ms, px);
+    var poses = state && posesAt(sq, state.s);
+    if (state) drawTrail(sq, state.s, TRAIL_PX * px);
     scene.bodies.forEach(function (spec, j) {
       if (spec.isAnchored) drawBall(spec, spec, px, 1);
-      else if (state) drawBall(spec, state.poses[j], px, state.grow);
+      else if (state) drawBall(spec, poses[j], px, state.grow);
     });
     ctx.restore();
     // Over the frame's edge, so outside its clip.
@@ -596,7 +623,7 @@
       ctx.save();
       ctx.setTransform.apply(ctx, frameAt);
       ctx.globalAlpha = fade;
-      drawSpot(sq.final[output.body], scene.bodies[output.body].radius, sq.color, state.spotMs, px, sq.rings);
+      drawSpot(sq.final[output.body], scene.bodies[output.body].radius, sq.color, state.spotMs, px, sq.ring);
       ctx.restore();
     }
   }
@@ -741,9 +768,10 @@
     }
     return run;
   }
-  function posesPart(p, f) {
+  // The run from p, f of the way through, drawn at alpha.
+  function runPart(p, f, alpha) {
     var run = p.frames ? p : cachedRun(p);
-    return posesAt(run, Math.min(1, f) * run.steps);
+    return { run: run, s: Math.min(1, f) * run.steps, alpha: alpha };
   }
 
   // The last of a list of { s, d } started by ms, and the last finished.
@@ -767,9 +795,9 @@
     return x < NX && y < NY ? lattice[y * NX + x] : null;
   }
 
-  // A sim in rect, its frame the color of the last run, the ball where this run is. Small ones keep the big one's
-  // line widths, so they read as the same picture shrunk.
-  function drawFastSim(rect, color, poses, gridAlpha, ballAlpha, small) {
+  // A sim in rect, its frame the color of the last run, with each run part's trail and ball. Small ones keep the big
+  // one's line widths, so they read as the same picture shrunk, but for trails, which stay a screen pixel wide.
+  function drawFastSim(rect, color, parts, gridAlpha, small, ms) {
     var px = view.px, k = rect.w / W;
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -785,32 +813,43 @@
       ctx.globalAlpha = 1;
     }
     drawKeyBorder(px, small);
+    drawGhosts(ms, px);
+    parts = parts.filter(function (part) { return part.alpha > 0; });
+    parts.forEach(function (part) {
+      ctx.globalAlpha = part.alpha;
+      drawTrail(part.run, part.s, Math.max(TRAIL_PX * px, 1 / k));
+    });
+    ctx.globalAlpha = 1;
     scene.bodies.forEach(function (spec, j) {
       if (spec.isAnchored) drawBall(spec, spec, px, 1);
-      else if (poses && ballAlpha > 0) {
-        ctx.globalAlpha = ballAlpha;
-        drawBall(spec, poses[j], px, 1);
-        ctx.globalAlpha = 1;
-      }
+      else parts.forEach(function (part) {
+        ctx.globalAlpha = part.alpha;
+        drawBall(spec, posesAt(part.run, part.s)[j], px, 1);
+      });
+      ctx.globalAlpha = 1;
     });
     ctx.restore();
   }
 
   function drawFastSims(ms) {
-    var runs = current(fast0.concat(fast.runs), Math.min(ms, fast.switchAt - 1e-6)), last = runs.done || runs.now;
+    var runs = current(fast0.concat(fast.runs), ms), last = runs.done || runs.now, now = runs.now;
+    // After the last single run its ball stays at the edge.
     if (ms < fast.switchAt) {
-      var now = runs.now;
-      drawFastSim(view.sim, runs.done && runs.done.p.color, now && posesPart(now.p, (ms - now.s) / now.d), 1, 1, false);
+      var part = now ? runPart(now.p, (ms - now.s) / now.d, 1) : ms >= fast.stopAt && last ? runPart(last.p, 1, 1) : null;
+      drawFastSim(view.sim, runs.done && runs.done.p.color, part ? [part] : [], 1, false, ms);
       return;
     }
-    // Split into the grid, the balls of the first block coming in, then each block's runs; empty once level 1 is in.
+    // Split into the grid, the last single run fading out as the balls of the first block come in, then each block's
+    // runs; empty once level 1 is in.
     var e = easeInOut(clamp01((ms - fast.switchAt) / GRID_MS)), blocks = current(fast.blocks, ms), done = ms >= fullAt[1];
     var shown = blocks.now || (ms < fast.switchAt + GRID_MS ? fast.blocks[0] : null), lastBlock = blocks.done;
     for (var j = 0; j < BLOCK; j++) {
       for (var i = 0; i < BLOCK; i++) {
         var p = shown && blockPoint(shown, i, j), q = lastBlock && blockPoint(lastBlock, i, j);
-        var f = blocks.now ? (ms - shown.s) / shown.d : 0;
-        drawFastSim(smallSim(i, j, e), done ? null : q ? q.color : last && last.p.color, !done && p && posesPart(p, f), 1 - 4 * e, blocks.now ? 1 : e, e > 0.5);
+        var f = blocks.now ? (ms - shown.s) / shown.d : 0, parts = [];
+        if (last && e < 0.25) parts.push(runPart(last.p, 1, 1 - 4 * e));
+        if (!done && p) parts.push(runPart(p, f, blocks.now ? 1 : e));
+        drawFastSim(smallSim(i, j, e), done ? null : q ? q.color : last && last.p.color, parts, 1 - 4 * e, e > 0.5, ms);
       }
     }
   }
@@ -844,13 +883,13 @@
 
   // ---- Stepping ----
 
-  // Each click or space press plays on to the next stop: for each of the first two squares the outline, the ball
-  // coming in (second square only), the run, the color, the move to the map; then the rest of level 0; the shrink to
+  // Each click or space press plays on to the next stop: for each of the first PLAYED squares the outline, the ball
+  // coming in (all but the first), the run, the color, the move to the map; then the rest of level 0; the shrink to
   // level 1, then its fast runs, which a press while they play turns into blocks; then each level after, a shrink
   // and its pixels at once, the finest ones fading in. Other presses while it plays are ignored.
   function stopTimes() {
     var stops = [];
-    squares.slice(0, 2).forEach(function (sq) {
+    squares.forEach(function (sq) {
       stops.push(sq.phaseStart[SPAWN]);
       if (sq.phaseMs[SPAWN]) stops.push(sq.phaseStart[RUN]);
       stops.push(sq.phaseStart[POINT], sq.phaseStart[FLY], sq.end);
@@ -862,7 +901,8 @@
   var stops = stopTimes();
 
   // The clock holds through hidden tabs and long frames, so no square is skipped.
-  var clock = -1, stopIndex = -1, lastFrame = 0, playing = false;
+  var stopIndex = START_AT_SHRINK ? stops.indexOf(fullAt[0]) : -1, clock = stopIndex < 0 ? -1 : stops[stopIndex];
+  var lastFrame = 0, playing = false;
   function frame(now) {
     var next = Math.min(stops[stopIndex], Math.max(0, clock) + Math.min(100, now - lastFrame));
     // A change into a level not ready yet waits at its start.
@@ -876,7 +916,7 @@
     else playing = false;
   }
   function advance() {
-    if (playing && fast.switchAt === Infinity && clock >= fast.start && clock < fullAt[1]) {
+    if (playing && fast.stopAt === Infinity && clock >= fast.start && clock < fullAt[1]) {
       scheduleFast(clock);
       stops = stopTimes();
       return;
@@ -905,6 +945,6 @@
     render(clock);
   });
   measure();
-  render(-1);
+  render(clock);
   workInBackground();
 })();
