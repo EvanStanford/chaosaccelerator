@@ -282,13 +282,20 @@
     return { x: ax, y: ay };
   }
 
-  // ---- Adaptive Substeps (scene.adaptiveSubsteps, Planet Mode or springs): a step's pull is taken in K substeps,
-  // K from the quickest pair or spring, so a pass by a planet or through a spring's zero length is followed within
-  // the step. Each substep is Yoshida's fourth-order triple of kick-drift-kicks.
-  var SUBSTEP_RESOLUTION = 32;
-  var MAX_SUBSTEPS = 32;
+  // ---- Adaptive Substeps (scene.adaptiveSubsteps = N, Planet Mode or springs): a step's pull is taken in K substeps,
+  // K from the quickest pair or spring and at most N, so a pass by a planet or through a spring's zero length is
+  // followed within the step. Each substep is Yoshida's fourth-order triple of kick-drift-kicks.
+  var SUBSTEP_NOTCHES = [0, 8, 16, 32, 64, 128, 256];
+  var MAX_SUBSTEPS = 256;
   var YOSHIDA_C = 1 / (2 - Math.cbrt(2)), SUBSTEP_LEGS = [YOSHIDA_C, 1 - 2 * YOSHIDA_C, YOSHIDA_C];
-  function adaptiveSubstepsOn(scene) { return !!scene.adaptiveSubsteps && (!!scene.mutualGravity || sceneSprings(scene).length > 0); }
+  // N as a whole number, 0 for off. A scene saved while the setting was a switch holds true: 32.
+  function substepsOf(scene) {
+    var n = scene.adaptiveSubsteps;
+    if (n === true) return 32;
+    return typeof n === "number" && n >= 1 ? Math.min(MAX_SUBSTEPS, Math.floor(n)) : 0;
+  }
+  function substepsApply(scene) { return !!scene.mutualGravity || sceneSprings(scene).length > 0; }
+  function adaptiveSubstepsOn(scene) { return substepsOf(scene) > 0 && substepsApply(scene); }
   // Plain Hooke's gap floor, as a share of the rest length.
   var SPRING_SUBSTEP_FLOOR = 1 / 1024;
   // In Planet Mode with collisions on, bodies this many steps' closing travel from touching take plain steps, before
@@ -311,11 +318,11 @@
     return near;
   }
 
-  // SUBSTEP_RESOLUTION substeps per pass time: the gap (centers less segment half lengths, no nearer than
+  // N substeps per pass time: the gap (centers less segment half lengths, no nearer than
   // touching) over the closing speed plus the orbital speed there; per spring, the closing speed over its length
   // (no shorter than the core) plus its frequency there. Must agree with the GLSL copy in physics-gpu.js.
   function adaptiveSubstepCount(scene, dt) {
-    var bodies = scene.bodies, rate = 0;
+    var bodies = scene.bodies, rate = 0, most = substepsOf(scene);
     sceneSprings(scene).forEach(function (sp) { rate = Math.max(rate, springSubstepRate(scene, sp, dt)); });
     for (var i = 0; scene.mutualGravity && i < bodies.length; i++) {
       for (var j = i + 1; j < bodies.length; j++) {
@@ -329,7 +336,7 @@
         rate = Math.max(rate, (Math.hypot(dvx, dvy) + Math.sqrt(gm / s)) / s);
       }
     }
-    return Math.max(1, Math.min(MAX_SUBSTEPS, Math.ceil(rate * dt * SUBSTEP_RESOLUTION)));
+    return Math.max(1, Math.min(most, Math.ceil(rate * dt * most)));
   }
 
   function springSubstepRate(scene, sp, dt) {
@@ -2246,7 +2253,7 @@
       xInput: scene.xInput ? { body: scene.xInput.body, property: scene.xInput.property } : null,
       yInput: scene.yInput ? { body: scene.yInput.body, property: scene.yInput.property } : null,
       invertYInput: !!scene.invertYInput,
-      adaptiveSubsteps: !!scene.adaptiveSubsteps,
+      adaptiveSubsteps: substepsOf(scene),
       hookeSprings: !!scene.hookeSprings,
       output: scene.output ? { body: scene.output.body, bodyB: scene.output.bodyB === undefined ? null : scene.output.bodyB, property: scene.output.property } : null,
       frameWidth: scene.frameWidth,
@@ -2449,8 +2456,10 @@
     gravitationalMass: gravitationalMass,
     halfExtent: halfExtent,
     computeAccelerations: computeAccelerations,
-    SUBSTEP_RESOLUTION: SUBSTEP_RESOLUTION,
+    SUBSTEP_NOTCHES: SUBSTEP_NOTCHES,
     MAX_SUBSTEPS: MAX_SUBSTEPS,
+    substepsOf: substepsOf,
+    substepsApply: substepsApply,
     SUBSTEP_CONTACT_WINDOW: SUBSTEP_CONTACT_WINDOW,
     SPRING_SUBSTEP_FLOOR: SPRING_SUBSTEP_FLOOR,
     adaptiveSubstepsOn: adaptiveSubstepsOn,

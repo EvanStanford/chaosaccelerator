@@ -1314,8 +1314,9 @@
     var warpFrom = warpBody >= 0 && !!(flags && flags.warpFrom);
     var adaptiveSubsteps = !!(flags && flags.adaptiveSubsteps) && (!!mutualGravity || springList.length > 0);
     if (contactBody >= 0) lines.push("bool g_contact" + contactBody + " = false;");
-    // Raised only while a draw is timed, so the timing sees the dearest step.
-    if (adaptiveSubsteps) lines.push("uniform int u_substepFloor;");
+    // u_substepN: the most substeps a step takes. u_substepScale: DT times that. u_substepFloor: the fewest, raised
+    // only while a draw is timed, so the timing sees the dearest step.
+    if (adaptiveSubsteps) lines.push("uniform int u_substepFloor, u_substepN;", "uniform float u_substepScale;");
     if (pairContacts) lines.push("float g_pairContacts = 0.0;");
     if (warpBody >= 0) lines.push("bool g_warp = false;", E.scalarType + " g_warpTurn;");
     if (warpFrom) lines.push("int g_warpFrom = -1;");
@@ -1871,7 +1872,7 @@
     // ---- Adaptive Substeps: PhysicsEngine.adaptiveSubsteps, behind flags.adaptiveSubsteps ----
     var substepApart = adaptiveSubsteps && collisionsOn && !!mutualGravity;
     if (adaptiveSubsteps) {
-      var PDF = global.PhysicsDF, cLit = df ? PDF.num : fnum, ssMax = PE.MAX_SUBSTEPS;
+      var PDF = global.PhysicsDF, cLit = df ? PDF.num : fnum;
       var onHinge = {};
       hingeAnchors.forEach(function (hg) { if (!hg.aIsWorld) onHinge[hg.a] = true; onHinge[hg.b] = true; });
       var ssSubs = consts.map(function (c, i) { return !c.isAnchored && !onHinge[i] && (!!mutualGravity || !!sprung[i]); });
@@ -1911,7 +1912,7 @@
         lines.push("  { float s = max(length(" + d + ")" + segHalf(pa) + segHalf(pb) + ", " + reach(pa) + " + " + reach(pb) + ");");
         lines.push("    ssRate = max(ssRate, (length(" + vel(pb) + " - " + vel(pa) + ") + sqrt(" + gm + " / s)) / s); }");
       });
-      lines.push("  int ssK = max(int(min(ceil(ssRate * " + fnum(FIXED_DT * PE.SUBSTEP_RESOLUTION) + "), " + fnum(ssMax) + ")), u_substepFloor);");
+      lines.push("  int ssK = max(int(min(ceil(ssRate * u_substepScale), float(u_substepN))), u_substepFloor);");
       // PhysicsEngine.nearContact: these bodies take this step plainly.
       var ssNear = substepApart ? ssSubs.slice() : consts.map(function () { return false; });
       if (substepApart) {
@@ -1937,7 +1938,8 @@
         lines.push("    " + E.vecType + " ssV" + sb0 + " = " + E.advanceVelocityRaw + "(u" + sb0 + ", " + E.halfDT + ", ssA" + sb0 + ");");
       }
       var legC = 1 / (2 - Math.cbrt(2));
-      lines.push("    for (int s = 0; s < " + 3 * ssMax + "; s++) {");
+      // The bound is the same for every pixel; a pixel done sooner idles through the rest.
+      lines.push("    for (int s = 0; s < 3 * u_substepN; s++) {");
       lines.push("      if (s < 3 * ssK) {");
       lines.push("        " + E.scalarType + " ssLeg = " + E.mul("ssH", "s % 3 == 1 ? " + cLit(1 - 2 * legC) + " : " + cLit(legC)) + ";");
       lines.push("        " + E.scalarType + " ssHalf = " + (df ? "dfMulPow2(ssLeg, 0.5)" : "0.5 * ssLeg") + ";");
@@ -2940,6 +2942,10 @@
   var TRAJECTORY_SLOW_MS = 4 * TRAJECTORY_TARGET_MS;
   // Recent chunk timings the sizing compares.
   var TRAJECTORY_TIMINGS_KEPT = 8;
+  // u_substepScale for N substeps. One float, so 32 gives the bits of the constant it replaced.
+  function substepScale(n) { return FIXED_DT * n; }
+  // Called with (precision, most) when a run could not safely take its N substeps and took `most` instead.
+  var substepLimitHook = null;
   // Written beside the data by every draw so a dropped draw is noticed.
   var TRAJECTORY_SENTINEL = 8191;
   // Past the 2 * MAX_BODIES wrap bits; all of them stay under float32's 24 exact integer bits.
@@ -3090,6 +3096,7 @@
 
     var compiled = { fragmentSource: pruneUnusedGLSL(lines.join("\n")), numBodies: n, precision: df ? precision : "f32", chunk: chunk };
     if (frictionUniform) compiled.uniforms = frictionUniforms(precision, global.PhysicsEngine.frictionOf(scene));
+    if (PhysicsEngine.adaptiveSubstepsOn(scene)) compiled.substeps = PhysicsEngine.substepsOf(scene);
     return compiled;
   }
 
@@ -3645,7 +3652,11 @@
       advance: gl.getUniformLocation(prog, "u_trajAdvance"),
       points: gl.getUniformLocation(prog, "u_hoverPoints"),
       substepFloor: gl.getUniformLocation(prog, "u_substepFloor"),
+      substepN: gl.getUniformLocation(prog, "u_substepN"),
+      substepScale: gl.getUniformLocation(prog, "u_substepScale"),
     };
+    // Adaptive Substeps: the most a step takes, lowered by substepChunkCap when a step that long is not safe to draw.
+    var substeps = Math.max(1, compiled.substeps || 1);
 
     var pointsTexture = compiled.pointCount ? floatTexture(gl, count, 2, compiled.points) : null;
     // The log: a column wider than the bodies for each row's sentinel, per run...
@@ -3717,11 +3728,17 @@
       }
       gl.activeTexture(gl.TEXTURE0);
       gl.uniform1i(u.state, 0);
-      if (u.substepFloor) gl.uniform1i(u.substepFloor, 0);
+      if (u.substepFloor) setSubsteps(substeps, 0);
+    }
+    function setSubsteps(most, floor) {
+      gl.uniform1i(u.substepN, most);
+      gl.uniform1f(u.substepScale, substepScale(most));
+      gl.uniform1i(u.substepFloor, floor);
     }
 
     // Adaptive Substeps: steps cost up to the most substeps' worth, so chunks are capped by that cost, timed
-    // per batch into rows the real draws overwrite. Each timed draw is at most double one seen to be short.
+    // per batch into rows the real draws overwrite. Each timed draw is at most double one seen to be short:
+    // first a single step at 1, 2, 4... substeps, then more steps at the most a single step can safely take.
     function substepChunkCap() {
       function readBack() {
         var startedAt = performance.now();
@@ -3734,16 +3751,29 @@
         readBack();
         return performance.now() - startedAt;
       }
-      gl.uniform1i(u.substepFloor, global.PhysicsEngine.MAX_SUBSTEPS);
       gl.bindFramebuffer(gl.FRAMEBUFFER, logFbo);
       var idle = Math.min(readBack(), readBack(), readBack());
+      var most = 1, stepTook = 0;
+      for (;;) {
+        setSubsteps(most, most);
+        stepTook = Math.min(timed(1), timed(1)) - idle;
+        if (stepTook > TRAJECTORY_SLOW_MS / 2) stepTook = Math.min(stepTook, timed(1) - idle, timed(1) - idle);
+        if (most >= substeps || stepTook > TRAJECTORY_SLOW_MS / 2) break;
+        most = Math.min(most * 2, substeps);
+      }
+      if (stepTook > TRAJECTORY_SLOW_MS && most > 1) most = Math.ceil(most / 2);
+      if (most < substeps) {
+        substeps = most;
+        if (substepLimitHook) substepLimitHook(compiled.precision, most);
+      }
+      setSubsteps(substeps, substeps);
       var limit = Math.min(chunk.maxSteps, maxSteps), took = 0, k = 1;
       for (;;) {
         took = Math.min(timed(k), timed(k));
         if (k >= limit || took - idle >= TRAJECTORY_TARGET_MS / 2 || took >= TRAJECTORY_TARGET_MS) break;
         k = Math.min(k * 2, limit);
       }
-      gl.uniform1i(u.substepFloor, 0);
+      setSubsteps(substeps, 0);
       var stepMs = Math.max((took - idle) / k, 1e-4);
       return Math.max(1, Math.min(chunk.maxSteps, Math.floor(TRAJECTORY_TARGET_MS / stepMs)));
     }
@@ -3944,5 +3974,7 @@
     compileShader: compileShader,
     linkProgram: linkProgram,
     FIXED_DT: FIXED_DT,
+    substepScale: substepScale,
+    setSubstepLimitHook: function (fn) { substepLimitHook = fn; },
   };
 })(window);

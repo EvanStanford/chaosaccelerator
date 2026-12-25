@@ -321,7 +321,8 @@
     if (scene.edgeMode && scene.edgeMode !== DEFAULT_EDGE) fields.push("edge:" + EDGE_CODES[scene.edgeMode]);
     if (scene.mutualGravity) fields.push("mgrv:t");
     if (scene.collisionsEnabled === false) fields.push("coll:f");
-    if (scene.adaptiveSubsteps) fields.push("asub:t");
+    var asub = substepsOf(scene.adaptiveSubsteps);
+    if (asub && (scene.mutualGravity || springs.length)) fields.push("asub:" + asub);
     if (scene.hookeSprings) fields.push("hook:t");
     if (scene.friction > 0) fields.push("fric:" + sceneNum(scene.friction));
     if (scene.simulationSteps && scene.simulationSteps !== DEFAULT_STEPS) fields.push("step:" + scene.simulationSteps);
@@ -333,6 +334,18 @@
   function parseBool(text, what) {
     if (text !== "t" && text !== "f") throw new Error(what + " must be t or f");
     return text === "t";
+  }
+  // Adaptive Substeps: the most substeps per step. Links from when it was a switch say t (32) or f.
+  var SUBSTEP_CHOICES = [8, 16, 32, 64, 128, 256];
+  function substepsOf(value) {
+    if (value === true) return 32;
+    return SUBSTEP_CHOICES.indexOf(value) !== -1 ? value : 0;
+  }
+  function parseSubsteps(text) {
+    if (text === "t" || text === "f") return text === "t" ? 32 : 0;
+    var n = /^\d+$/.test(text) ? Number(text) : 0;
+    if (SUBSTEP_CHOICES.indexOf(n) === -1) throw new Error("asub must be one of " + SUBSTEP_CHOICES.join(", "));
+    return n;
   }
   function splitList(text) { return text === "" ? [] : text.split(";"); }
 
@@ -364,7 +377,7 @@
     };
     if (fields.basn !== undefined) scene.basins = splitList(fields.basn).map(decodeBasin);
     if (fields.yinv !== undefined) scene.invertYInput = parseBool(fields.yinv, "yinv");
-    if (fields.asub !== undefined) scene.adaptiveSubsteps = parseBool(fields.asub, "asub");
+    if (fields.asub !== undefined) scene.adaptiveSubsteps = parseSubsteps(fields.asub);
     if (fields.hook !== undefined) scene.hookeSprings = parseBool(fields.hook, "hook");
     return scene;
   }

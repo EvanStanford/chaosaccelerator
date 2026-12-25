@@ -463,6 +463,7 @@
       precision: df ? precision : "f32",
       chunk: chunk,
     };
+    if (PhysicsEngine.adaptiveSubstepsOn(scene)) compiled.substeps = PhysicsEngine.substepsOf(scene);
     if (uniformPoint) {
       var p = points[0], words = global.PhysicsDF.wordUniformValues(p.x, p.xLo, p.y, p.yLo);
       compiled.uniforms = {};

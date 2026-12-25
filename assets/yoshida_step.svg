@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+<rect x="0" y="0" width="880" height="300" rx="10" fill="#1b1e27"/>
+<style>
+  .xlbl{font-size:13px;fill:#9aa6b2;text-anchor:middle;}
+  .tick{font-size:11px;fill:#7d8896;text-anchor:middle;}
+  .mlbl{font-size:12px;fill:#9aa6b2;text-anchor:middle;}
+  .axis{stroke:#5a6372;stroke-width:1.2;}
+  .mark{stroke:#49515e;stroke-width:1;stroke-dasharray:2 4;}
+  .join{stroke:#5a6372;stroke-width:1;stroke-dasharray:2 3;}
+  .leg{font-size:13px;text-anchor:middle;}
+  .fwd{stroke:#2bb6c4;stroke-width:2.6;stroke-linecap:round;}
+  .back{stroke:#e0627a;stroke-width:2.6;stroke-linecap:round;}
+  .net{stroke:#f0b44c;stroke-width:2.6;stroke-linecap:round;stroke-dasharray:7 4;}
+</style>
+<line x1="265" y1="40" x2="265" y2="250" class="mark"/>
+<text x="265" y="32" class="mlbl">start of substep</text>
+<line x1="655" y1="40" x2="655" y2="250" class="mark"/>
+<text x="655" y="32" class="mlbl">end of substep</text>
+<line x1="70" y1="250" x2="850" y2="250" class="axis"/>
+<text x="265" y="268" class="tick">0</text>
+<text x="655" y="268" class="tick">1</text>
+<line x1="791.5" y1="85" x2="791.5" y2="135" class="join"/>
+<line x1="128.5" y1="135" x2="128.5" y2="185" class="join"/>
+<line x1="265" y1="85" x2="782" y2="85" class="fwd"/>
+<polygon points="791.5,85 779.5,79 779.5,91" fill="#2bb6c4"/>
+<circle cx="265" cy="85" r="4.5" fill="#2bb6c4"/>
+<text x="528" y="74" class="leg" fill="#2bb6c4">1. forward 1.35</text>
+<line x1="791.5" y1="135" x2="138" y2="135" class="back"/>
+<polygon points="128.5,135 140.5,129 140.5,141" fill="#e0627a"/>
+<text x="460" y="124" class="leg" fill="#e0627a">2. back 1.70</text>
+<line x1="128.5" y1="185" x2="645.5" y2="185" class="fwd"/>
+<polygon points="655,185 643,179 643,191" fill="#2bb6c4"/>
+<text x="392" y="174" class="leg" fill="#2bb6c4">3. forward 1.35</text>
+<line x1="265" y1="225" x2="643" y2="225" class="net"/>
+<polygon points="655,225 643,219 643,231" fill="#f0b44c"/>
+<text x="460" y="214" class="leg" fill="#f0b44c">adds up to one substep forward</text>
+<text x="460" y="288" class="xlbl">time (in substeps)</text>
+</svg>

@@ -51,8 +51,7 @@
   var invertYInputCheckbox = document.getElementById("invert-y-input-checkbox");
   var mutualGravityCheckbox = document.getElementById("mutual-gravity-checkbox");
   var collisionsCheckbox = document.getElementById("collisions-checkbox");
-  var adaptiveSubstepsCheckbox = document.getElementById("adaptive-substeps-checkbox");
-  var adaptiveSubstepsField = document.getElementById("adaptive-substeps-field");
+  var adaptiveSubstepsSlider = document.getElementById("adaptive-substeps-slider");
   var smoothSpringsCheckbox = document.getElementById("smooth-springs-checkbox");
   var smoothSpringsField = document.getElementById("smooth-springs-field");
   var simulationStepsSlider = document.getElementById("simulation-steps-slider");
@@ -135,8 +134,8 @@
     mutualGravity: false,
     // Off: no pair contact at all. Toggling Planet Mode resets this to a default.
     collisionsEnabled: true,
-    // On: Planet Mode pulls are taken in more substeps the closer and faster bodies pass.
-    adaptiveSubsteps: false,
+    // The most substeps a step's pulls are taken in, 0 for off: the Settings choice (AdaptiveSubsteps), not the scene's own.
+    adaptiveSubsteps: global.AdaptiveSubsteps.get(),
     // On: springs follow Hooke's law down to zero length, without the smooth core.
     hookeSprings: false,
     simulationSteps: NEW_SCENE_SIMULATION_STEPS,
@@ -1446,7 +1445,7 @@
     updateOutputKeyControls();
     updateInputToolButtons();
     smoothSpringsField.hidden = !scene.springs.length;
-    adaptiveSubstepsField.hidden = !scene.mutualGravity && !scene.springs.length;
+    showSubstepsSetting();
     for (var i = 0; i < scene.bodies.length; i++) drawBody(scene.bodies[i], i === selectedIndex);
     for (var sp = 0; sp < scene.springs.length; sp++) drawSpring(scene.springs[sp], sp === selectedSpring);
     for (var j = 0; j < scene.hinges.length; j++) drawHinge(scene.hinges[j], !!hingeDrag && hingeDrag.hingeIndex === j);
@@ -2295,7 +2294,7 @@
     scene.collisionsEnabled = !scene.mutualGravity;
     collisionsCheckbox.checked = scene.collisionsEnabled;
     applyEdgeMode(scene.mutualGravity ? "infinite" : PhysicsEngine.DEFAULT_EDGE_MODE);
-    adaptiveSubstepsField.hidden = !scene.mutualGravity && !scene.springs.length;
+    showSubstepsSetting();
     if (scene.mutualGravity) twinkleStars();
   });
 
@@ -2340,11 +2339,14 @@
     render();
   });
 
-  adaptiveSubstepsCheckbox.addEventListener("change", function () {
-    var on = adaptiveSubstepsCheckbox.checked;
-    if (initialScene) initialScene.adaptiveSubsteps = on;
-    scene.adaptiveSubsteps = on;
-    if (global.AppShell.currentView() === "grid") global.FractalGrid.setAdaptiveSubsteps(on);
+  // On the map the slider follows the map's scene.
+  function showSubstepsSetting() {
+    if (!global.AppShell || global.AppShell.currentView() !== "grid") global.AdaptiveSubsteps.showFor(scene);
+  }
+  global.AdaptiveSubsteps.onChange(function (n) {
+    if (initialScene) initialScene.adaptiveSubsteps = n;
+    scene.adaptiveSubsteps = n;
+    if (global.AppShell.currentView() === "grid") global.FractalGrid.setAdaptiveSubsteps(n);
     render();
   });
 
@@ -2744,7 +2746,7 @@
     var out = {
       mutualGravity: !!scene.mutualGravity,
       collisionsEnabled: PhysicsEngine.collisionsEnabled(scene),
-      adaptiveSubsteps: !!scene.adaptiveSubsteps,
+      adaptiveSubsteps: PhysicsEngine.substepsOf(scene),
       hookeSprings: !!scene.hookeSprings,
       simulationSteps: scene.simulationSteps,
       bodies: scene.bodies.map(function (b) {
@@ -2941,7 +2943,7 @@
       friction: roundNum(PhysicsEngine.frictionOf(parsed)),
       mutualGravity: parsed.mutualGravity === true,
       collisionsEnabled: PhysicsEngine.collisionsEnabled(parsed),
-      adaptiveSubsteps: parsed.adaptiveSubsteps === true,
+      adaptiveSubsteps: PhysicsEngine.substepsOf(parsed),
       hookeSprings: parsed.hookeSprings === true,
       // Kept exact (see clampSimulationSteps); the slider rests on the nearest hundred.
       simulationSteps: clampSimulationSteps(parsed.simulationSteps) || DEFAULT_SIMULATION_STEPS,
@@ -2962,7 +2964,8 @@
     scene.friction = PhysicsEngine.frictionOf(data);
     scene.mutualGravity = !!data.mutualGravity;
     scene.collisionsEnabled = data.collisionsEnabled !== false;
-    scene.adaptiveSubsteps = !!data.adaptiveSubsteps;
+    // A loaded scene's own value is not taken: substeps are only ever on by the user's choice here.
+    scene.adaptiveSubsteps = global.AdaptiveSubsteps.get();
     scene.hookeSprings = !!data.hookeSprings;
     scene.simulationSteps = data.simulationSteps;
 
@@ -2971,8 +2974,7 @@
     syncFrictionUI();
     mutualGravityCheckbox.checked = scene.mutualGravity;
     collisionsCheckbox.checked = scene.collisionsEnabled;
-    adaptiveSubstepsCheckbox.checked = scene.adaptiveSubsteps;
-    adaptiveSubstepsField.hidden = !scene.mutualGravity && !scene.springs.length;
+    showSubstepsSetting();
     smoothSpringsCheckbox.checked = !scene.hookeSprings;
     simulationStepsSlider.value = String(simulationStepsNotch(scene.simulationSteps));
     updateSimulationStepsReadout(scene.simulationSteps);
@@ -2985,14 +2987,12 @@
     if (!AppMode.isSimple()) return;
     scene.mutualGravity = false;
     scene.collisionsEnabled = true;
-    scene.adaptiveSubsteps = false;
     scene.hookeSprings = false;
     scene.friction = 0;
     scene.simulationSteps = NEW_SCENE_SIMULATION_STEPS;
     mutualGravityCheckbox.checked = false;
     collisionsCheckbox.checked = true;
-    adaptiveSubstepsCheckbox.checked = false;
-    adaptiveSubstepsField.hidden = true;
+    showSubstepsSetting();
     smoothSpringsCheckbox.checked = true;
     syncFrictionUI();
     simulationStepsSlider.value = String(simulationStepsNotch(scene.simulationSteps));
@@ -3041,13 +3041,13 @@
   }
 
   btnSampleDoublePendulum.addEventListener("click", function () {
-    loadSample("samples/double_pendulum.json?v=m283", "Double Pendulum");
+    loadSample("samples/double_pendulum.json?v=m338", "Double Pendulum");
   });
   btnSamplePinball.addEventListener("click", function () {
-    loadSample("samples/pinball.json?v=m283", "Pinball");
+    loadSample("samples/pinball.json?v=m338", "Pinball");
   });
   btnSampleBinaryStar.addEventListener("click", function () {
-    loadSample("samples/binary_star.json?v=m283", "Binary Star");
+    loadSample("samples/binary_star.json?v=m338", "Binary Star");
   });
   function clearScene() {
     sharedFrame = null;
@@ -3120,7 +3120,7 @@
   // Not listed: the playback transport, outputBodyBSelect and the Advanced disclosures.
   var lockedDuringPlaybackControls = toolButtons.concat([
     btnSampleDoublePendulum, btnSamplePinball, btnSampleBinaryStar, btnClearAll,
-    mutualGravityCheckbox, collisionsCheckbox, adaptiveSubstepsCheckbox, smoothSpringsCheckbox,
+    mutualGravityCheckbox, collisionsCheckbox, adaptiveSubstepsSlider, smoothSpringsCheckbox,
     edgeModeSelect, frictionSlider, frictionReadout, simulationStepsSlider, simulationStepsReadout,
     xInputBodySelect, yInputBodySelect, outputBodySelect,
     xInputPropertySelect, yInputPropertySelect, outputPropertySelect,

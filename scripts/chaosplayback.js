@@ -59,6 +59,13 @@
     return;
   }
   if (link.newerVersion) warn(ShareUrl.NEWER_VERSION_MESSAGE);
+  // Adaptive Substeps is the tab's own choice, so a movie made at another count is drawn at this one.
+  var movieSubsteps = (link.scene.mutualGravity || (link.scene.springs || []).length) && link.scene.adaptiveSubsteps || 0, ownSubsteps = 0;
+  try { ownSubsteps = Number(sessionStorage.getItem("adaptiveSubsteps")) || 0; } catch (err) { /* no storage: off */ }
+  if (movieSubsteps && movieSubsteps !== ownSubsteps) {
+    warn("Adaptive substeps (specified to " + movieSubsteps + " in the url) have been " +
+      (ownSubsteps ? "kept at " + ownSubsteps + ". Feel free to change in performance settings." : "disabled. Feel free to reenable in performance settings."));
+  }
   var movie = link.view.movie;
   var movieSize = movie.size, antialias = movie.antialias;
   // A movie of the map's Inspect tab plays its locked points; keyframes at different steps time it.
@@ -576,7 +583,7 @@
       if (sharedFriction !== null) engineScene.friction = sharedFriction;
       engineScene.simulationSteps = movie.keyframes.reduce(function (most, k) { return Math.max(most, k.step); }, link.scene.simulationSteps);
       engineSteps = engineScene.simulationSteps;
-      engine.src = "chaos.html?v=m337#" + ShareUrl.encode({ page: ShareUrl.PAGE_MAP, scene: engineScene, view: view });
+      engine.src = "chaos.html?v=m338#" + ShareUrl.encode({ page: ShareUrl.PAGE_MAP, scene: engineScene, view: view });
       return;
     }
     // Without the map's own copy, the engine rebuilds the points from the link, so it needs them and their view.
@@ -588,7 +595,7 @@
         view.speed = link.view.speed;
         view.inspect = link.view.inspect;
       }
-      engine.src = "chaos.html?v=m337#" + ShareUrl.encode({ page: ShareUrl.PAGE_MAP, scene: link.scene, view: view });
+      engine.src = "chaos.html?v=m338#" + ShareUrl.encode({ page: ShareUrl.PAGE_MAP, scene: link.scene, view: view });
     });
   }
 

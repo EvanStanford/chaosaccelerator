@@ -187,6 +187,27 @@ a crease each time a planet passed each kink.
 
 ![Gravity vs distance between planets](assets/planet_gravity.svg)
 
+### Adaptive substeps
+
+The size of the time step can cause false discontinuities too. The force is
+sampled once per time step. That works while forces change slowly. But when
+Planet Mode bodies pass very close together, or a spring is near 0 length, the
+force changes a lot within one step and the integration error becomes large.
+On the map this shows up as wavy bands and false discontinuities. Adaptive
+Substeps solves this by splitting those steps into substeps, so the time step
+shrinks only where it is needed.
+
+Each substep is itself done in three parts: forward 1.35 of the substep, back
+1.70, then forward 1.35 again. The three add up to one substep, and going
+backward in the middle cancels the leading error term of the other two, which
+takes the method from second order to fourth order. This is Yoshida's
+fourth-order integrator.
+
+![Yoshida's forward, back, forward step](assets/yoshida_step.svg)
+
+It is off by default because of the high compute cost. It is a slider in
+Settings under Performance.
+
 ## No server
 
 This entire web app is a static website. All of the computation is done on

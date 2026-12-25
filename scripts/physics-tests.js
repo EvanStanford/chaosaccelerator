@@ -3448,6 +3448,80 @@
     }
   );
 
+  addTest(
+    "Adaptive Substeps: JS engine and GPU compiler agree at counts other than 32",
+    "the most substeps per step is the scene's number in physics-engine.js and a uniform in both spellings of generateStepOnceGLSL",
+    function () {
+      var worstDf = 0, worstF32 = 0;
+      [8, 128].forEach(function (n) {
+        [corePassScene(0, n), corePassScene(0, n, true)].forEach(function (scene) {
+          var cpu = PhysicsEngine.runTrajectory(scene, 200, DT);
+          worstDf = Math.max(worstDf, maxTrajectoryError(cpu, PhysicsGPU.runSceneOnGPU(scene, 200, "df"), 200));
+          worstF32 = Math.max(worstF32, maxTrajectoryError(cpu, PhysicsGPU.runSceneOnGPU(scene, 200, "f32"), 100));
+        });
+      });
+      return {
+        pass: worstDf < 1e-3 && worstF32 < 0.5,
+        detail: "at 8 and 128, collisions off and on: df " + worstDf.toExponential(1) + "px over 200 steps, f32 " + worstF32.toExponential(1) + "px over the first 100",
+      };
+    }
+  );
+
+  addTest(
+    "Adaptive Substeps: a higher count comes closer to a much finer step",
+    "the Settings slider is raised until the picture stops changing, so each notch has to be nearer the true run than the one before",
+    function () {
+      var worst = { 16: 0, 32: 0, 128: 0 };
+      [-0.6, 0, 0.6].forEach(function (dx) {
+        // The reference: an eighth of the step at the top count, starting half a step on as the engine reads a start velocity.
+        var ref = corePassScene(dx, 256), a0 = PhysicsEngine.computeAccelerations(ref)[0];
+        ref.bodies[0].vx += a0.x * (DT / 2 - DT / 16);
+        ref.bodies[0].vy += a0.y * (DT / 2 - DT / 16);
+        var runs = Object.keys(worst).map(function (n) { return corePassScene(dx, Number(n)); });
+        for (var i = 0; i < 600; i++) {
+          for (var k = 0; k < 8; k++) PhysicsEngine.step(ref, DT / 8);
+          runs.forEach(function (run) { PhysicsEngine.step(run, DT); });
+        }
+        runs.forEach(function (run) {
+          var n = run.adaptiveSubsteps;
+          worst[n] = Math.max(worst[n], Math.hypot(run.bodies[0].x - ref.bodies[0].x, run.bodies[0].y - ref.bodies[0].y));
+        });
+      });
+      return {
+        pass: worst[32] < worst[16] / 20 && worst[128] < worst[32] / 20 && worst[128] < 1e-4,
+        detail: "after 600 steps, 3 starts, worst off the finer step: " + [16, 32, 128].map(function (n) { return worst[n].toExponential(1) + "px at " + n; }).join(", "),
+      };
+    }
+  );
+
+  addTest(
+    "Adaptive Substeps: the count survives a clone and a link, and links from the on/off switch still open",
+    "scene.adaptiveSubsteps was true or false; it is the most substeps per step, and a link says asub:<count>",
+    function () {
+      function scene(n) { var s = corePassScene(0, n); s.xInput = { body: 0, property: "x" }; s.yInput = { body: 0, property: "y" }; s.output = { body: 0, property: "y" }; return s; }
+      function fields(s) { return ShareUrl.encodeScene(s).join(","); }
+      function opened(asub) { return ShareUrl.decode("#map/v:1.0," + fields(scene(0)) + (asub ? ",asub:" + asub : "")).scene.adaptiveSubsteps; }
+      var cloned = PhysicsEngine.cloneScene(scene(64)).adaptiveSubsteps === 64 && PhysicsEngine.cloneScene(scene(true)).adaptiveSubsteps === 32 &&
+        PhysicsEngine.cloneScene(scene(false)).adaptiveSubsteps === 0 && PhysicsEngine.substepsOf({ adaptiveSubsteps: "64" }) === 0;
+      var link = fields(scene(64));
+      var there = link.indexOf("asub:64") !== -1 && fields(scene(0)).indexOf("asub") === -1 && fields(scene(true)).indexOf("asub:32") !== -1;
+      var back = ShareUrl.decode("#map/v:1.0," + link).scene.adaptiveSubsteps === 64 && opened("256") === 256 && opened("8") === 8;
+      var old = opened("t") === 32 && opened("f") === 0 && opened(null) === undefined;
+      var refused = ["5", "0", "512", "on", "64.0"].filter(function (bad) {
+        try { opened(bad); } catch (err) { return true; }
+        return false;
+      }).length === 5;
+      // A scene substeps do nothing for says nothing about them.
+      var idle = scene(64);
+      idle.mutualGravity = false;
+      var quiet = fields(idle).indexOf("asub") === -1;
+      return {
+        pass: cloned && there && back && old && refused && quiet,
+        detail: "clone " + cloned + ", written " + there + ", read back " + back + ", t and f " + old + ", other values refused " + refused + ", left out where unused " + quiet,
+      };
+    }
+  );
+
   // Worst distance of each body from a 64x finer run after `steps`, the reference starting half a step on.
   function substepError(scene, steps) {
     var ref = JSON.parse(JSON.stringify(scene)), probe = JSON.parse(JSON.stringify(scene)), h = 1e-7;
@@ -7703,9 +7777,11 @@
     function (done) {
       var frame = document.createElement("iframe");
       frame.style.cssText = "position:fixed;right:0;bottom:0;width:320px;height:240px;border:0;opacity:0.01;pointer-events:none";
-      frame.src = "chaos.html?v=m337#map/v:1.0,body:ci:-190.6933:87.7317:0:45:100.7666:178.127;" +
+      frame.src = "chaos.html?v=m338#map/v:1.0,body:ci:-190.6933:87.7317:0:45:100.7666:178.127;" +
         "ci:-26.39:-225.5231:0:45:-216.1915:-1.1083;ci:137.8631:88.2791:0:45:118.4853:-174.5924;ci:-28.7845:-24.259:0:5," +
         "xinp:3.vx,yinp:3.vy,outp:0.3.dist,edge:infi,mgrv:t,coll:f,asub:t,frmw:1487,frmh:1080,zoom:6.9";
+      // Substeps are the tab's own choice, never a link's.
+      sessionStorage.setItem("adaptiveSubsteps", "32");
       document.body.appendChild(frame);
       var startedAt = performance.now(), sawHeavy = false;
       var timer = setInterval(function () {
@@ -7717,6 +7793,8 @@
         if (!drawn && seconds < 40) return;
         clearInterval(timer);
         frame.remove();
+        sessionStorage.removeItem("adaptiveSubsteps");
+        sessionStorage.removeItem("adaptiveSubstepsBusy");
         done({ pass: drawn, detail: text + " after " + seconds.toFixed(1) + " s, " + (sawHeavy ? "sliced" : "not seen waiting for the sliced build") });
       }, 50);
     }

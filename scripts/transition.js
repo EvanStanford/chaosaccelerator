@@ -568,6 +568,7 @@
       linkProblem("Cannot load the given scene: " + problem);
       return;
     }
+    global.AdaptiveSubsteps.noteLink(link.scene);
     stopActive(true);
     if (link.page === global.ShareUrl.PAGE_MAP) {
       // Same scene already compiled: only the view is put back (a restart rebuilds every shader).

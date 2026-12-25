@@ -8,20 +8,20 @@
 <meta name="theme-color" content="#14161c">
 <title>Chaos Accelerator</title>
 <!-- Both views share this document so transition.js can show them at once. -->
-<link rel="stylesheet" href="scripts/physics.css?v=m283">
-<link rel="stylesheet" href="scripts/fractal-grid.css?v=m283">
-<link rel="stylesheet" href="scripts/app-shell.css?v=m283">
-<link rel="stylesheet" href="scripts/fractal-stats.css?v=m283">
-<link rel="stylesheet" href="scripts/responsive-layout.css?v=m283">
+<link rel="stylesheet" href="scripts/physics.css?v=m338">
+<link rel="stylesheet" href="scripts/fractal-grid.css?v=m338">
+<link rel="stylesheet" href="scripts/app-shell.css?v=m338">
+<link rel="stylesheet" href="scripts/fractal-stats.css?v=m338">
+<link rel="stylesheet" href="scripts/responsive-layout.css?v=m338">
 <!-- mobile.css after the app sheets: it must win their cascade without !important. -->
-<link rel="stylesheet" href="scripts/mobile.css?v=m283">
-<link rel="stylesheet" href="scripts/eighties-app.css?v=m283">
-<link rel="stylesheet" href="scripts/color-blind.css?v=m283">
-<link rel="preload" href="assets/fonts/saira-latin.woff2?v=m283" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="scripts/mobile.css?v=m338">
+<link rel="stylesheet" href="scripts/eighties-app.css?v=m338">
+<link rel="stylesheet" href="scripts/color-blind.css?v=m338">
+<link rel="preload" href="assets/fonts/saira-latin.woff2?v=m338" as="font" type="font/woff2" crossorigin>
 <!-- In <head> on purpose: both views measure their canvas area as they start. -->
-<script src="scripts/layout-mode.js?v=m283"></script>
-<script src="scripts/app-mode.js?v=m283"></script>
-<script src="scripts/color-blind.js?v=m283"></script>
+<script src="scripts/layout-mode.js?v=m338"></script>
+<script src="scripts/app-mode.js?v=m338"></script>
+<script src="scripts/color-blind.js?v=m338"></script>
 <!-- A #map/ link should open on the map: hide the editor (still laid out) until transition.js picks the view. -->
 <script>
   if (/^#map\//.test(location.hash)) document.documentElement.classList.add("opening-map");
@@ -432,13 +432,6 @@
                       <span class="toggle-slider"></span>
                     </span>
                   </label>
-                  <label class="toggle-field" id="adaptive-substeps-field" title="In Planet Mode or with springs, splits each step into smaller steps when objects pass close together or a spring moves fast, so they stay accurate at the cost of slower rendering." hidden>
-                    <span>Adaptive Substeps</span>
-                    <span class="toggle-switch">
-                      <input type="checkbox" id="adaptive-substeps-checkbox">
-                      <span class="toggle-slider"></span>
-                    </span>
-                  </label>
                   <label class="toggle-field" id="smooth-springs-field" hidden>
                     <span>Smooth spring force near 0 length</span>
                     <span class="toggle-switch">
@@ -492,6 +485,10 @@
                         <span data-preset="high">High Performance Devices</span>
                       </div>
                     </div>
+                    <label class="field" id="adaptive-substeps-field">
+                      <span>Adaptive Substeps: <b id="adaptive-substeps-readout">Off</b></span>
+                      <input type="range" id="adaptive-substeps-slider" min="0" max="6" step="1" value="0">
+                    </label>
                     <details class="collapsible" id="perf-details">
                       <summary>Advanced</summary>
                       <div class="collapsible-body">
@@ -821,28 +818,29 @@
 
 </div>
 
-<script src="scripts/app-message.js?v=m283"></script>
-<script src="scripts/app-tips.js?v=m283"></script>
-<script src="scripts/color-blind-setting.js?v=m283"></script>
-<script src="scripts/physics-engine.js?v=m283"></script>
-<script src="scripts/physics-coords.js?v=m283"></script>
-<script src="scripts/share-url.js?v=m283"></script>
-<script src="scripts/movie-path.js?v=m283"></script>
-<script src="scripts/movie-store.js?v=m283"></script>
-<script src="scripts/save-file.js?v=m283"></script>
-<script src="scripts/physics-sound.js?v=m283"></script>
-<script src="scripts/physics-hinge-geometry.js?v=m283"></script>
-<script src="scripts/physics-df.js?v=m283"></script>
-<script src="scripts/physics-gpu.js?v=m283"></script>
-<script src="scripts/physics-gpu-df.js?v=m283"></script>
-<script src="scripts/physics-grid-codegen.js?v=m283"></script>
-<script src="scripts/physics-ui.js?v=m283"></script>
-<script src="scripts/fractal-stats.js?v=m283"></script>
-<script src="scripts/fractal-stats-panel.js?v=m283"></script>
-<script src="scripts/fractal-grid.js?v=m283"></script>
-<script src="scripts/measuring-tape.js?v=m283"></script>
-<script src="scripts/keyboard-shortcuts.js?v=m283"></script>
-<script src="scripts/back-link.js?v=m283"></script>
-<script src="scripts/transition.js?v=m283"></script>
+<script src="scripts/app-message.js?v=m338"></script>
+<script src="scripts/app-tips.js?v=m338"></script>
+<script src="scripts/color-blind-setting.js?v=m338"></script>
+<script src="scripts/physics-engine.js?v=m338"></script>
+<script src="scripts/adaptive-substeps.js?v=m338"></script>
+<script src="scripts/physics-coords.js?v=m338"></script>
+<script src="scripts/share-url.js?v=m338"></script>
+<script src="scripts/movie-path.js?v=m338"></script>
+<script src="scripts/movie-store.js?v=m338"></script>
+<script src="scripts/save-file.js?v=m338"></script>
+<script src="scripts/physics-sound.js?v=m338"></script>
+<script src="scripts/physics-hinge-geometry.js?v=m338"></script>
+<script src="scripts/physics-df.js?v=m338"></script>
+<script src="scripts/physics-gpu.js?v=m338"></script>
+<script src="scripts/physics-gpu-df.js?v=m338"></script>
+<script src="scripts/physics-grid-codegen.js?v=m338"></script>
+<script src="scripts/physics-ui.js?v=m338"></script>
+<script src="scripts/fractal-stats.js?v=m338"></script>
+<script src="scripts/fractal-stats-panel.js?v=m338"></script>
+<script src="scripts/fractal-grid.js?v=m338"></script>
+<script src="scripts/measuring-tape.js?v=m338"></script>
+<script src="scripts/keyboard-shortcuts.js?v=m338"></script>
+<script src="scripts/back-link.js?v=m338"></script>
+<script src="scripts/transition.js?v=m338"></script>
 </body>
 </html>

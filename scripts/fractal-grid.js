@@ -27,6 +27,7 @@
     renderStill: function () {},
     useFrictionUniform: function () {},
     setInvertYInput: function () {},
+    setAdaptiveSubsteps: function () {},
     // Replaced by boot(); kept as no-ops if boot stops early, so the way back to the builder still works.
     defaultScale: function () { return 1; },
     setScale: function () {},
@@ -216,6 +217,7 @@
         localStorage.removeItem(global.ColorBlind.STORE_KEY);
         localStorage.removeItem("showShortcuts");
       } catch (err) { /* nothing to clear */ }
+      global.AdaptiveSubsteps.reset();
       if (global.AppShell) global.AppShell.replayIntro();
       try {
         global.sessionStorage.removeItem(PERF_LOWERED_KEY);
@@ -651,10 +653,10 @@
     if (message) emptyState.querySelector("p").textContent = message;
   }
 
-  // The Settings toggle only applies to Planet Mode scenes and scenes with springs.
+  // Substeps come from the Settings choice, never from the scene handed over.
   function showAdaptiveSubstepsSetting(scene) {
-    document.getElementById("adaptive-substeps-checkbox").checked = !!scene.adaptiveSubsteps;
-    document.getElementById("adaptive-substeps-field").hidden = !PhysicsEngine.adaptiveSubstepsOn(Object.assign({}, scene, { adaptiveSubsteps: true }));
+    scene.adaptiveSubsteps = global.AdaptiveSubsteps.get();
+    global.AdaptiveSubsteps.showFor(scene);
   }
   function showSmoothSpringsSetting(scene) {
     document.getElementById("smooth-springs-checkbox").checked = !scene.hookeSprings;
@@ -1685,6 +1687,8 @@
       colorBlind: gl.getUniformLocation(prog, "u_colorBlind"),
       fadeAt: gl.getUniformLocation(prog, "u_fadeAt"),
       substepFloor: gl.getUniformLocation(prog, "u_substepFloor"),
+      substepN: gl.getUniformLocation(prog, "u_substepN"),
+      substepScale: gl.getUniformLocation(prog, "u_substepScale"),
       maxSteps: gl.getUniformLocation(prog, "u_maxSteps"),
       durationSteps: gl.getUniformLocation(prog, "u_durationSteps"),
       bounceMax: gl.getUniformLocation(prog, "u_bounceMax"),
@@ -1784,12 +1788,13 @@
     Object.keys(passes).forEach(function (k) { if (passes[k].status === "building") noteLoading(passes[k].precision); });
     Object.keys(playbackGpu.programs).forEach(function (p) { if (playbackGpu.programs[p].status === "building") noteLoading(p); });
     PhysicsGPU.pendingTrajectoryPrecisions().forEach(noteLoading);
-    if (loadingWanted) {
+    var text = loadingWanted ? "Compiling " + PRECISION_TITLES[loadingWanted].toLowerCase() : substepWaitText(now);
+    if (text) {
       loadingWantedAt = now;
-      var text = "Compiling " + PRECISION_TITLES[loadingWanted].toLowerCase();
       if (loadingNoticeText.textContent !== text) {
         loadingNoticeText.textContent = text;
-        loadingNoticeGlyph.setAttribute("href", "#precision-glyph-" + loadingWanted);
+        if (loadingWanted) loadingNoticeGlyph.setAttribute("href", "#precision-glyph-" + loadingWanted);
+        else loadingNoticeGlyph.removeAttribute("href");
       }
       if (loadingNotice.hidden) { loadingNotice.hidden = false; loadingShownAt = frameIndex; }
     } else if (!loadingNotice.hidden && now - loadingWantedAt > LOADING_NOTICE_LINGER_MS) {
@@ -1799,6 +1804,15 @@
     loadingWanted = null;
   }
   PhysicsGPU.setWarmGate(loadingNoticeReady);
+  // Adaptive Substeps: a first picture that takes this long says how far along it is, so the page never looks stuck.
+  var SUBSTEP_NOTICE_AFTER_MS = 1000;
+  function substepWaitText(now) {
+    var run = perfStats.run;
+    if (!run || progressive.complete || progressive.accumStride > 0 || substepN(effectivePrecision()) <= 1) return null;
+    if (now - run.startedAt < SUBSTEP_NOTICE_AFTER_MS) return null;
+    var tile = progressive.tile;
+    return "Rendering with Adaptive Substeps: " + (tile ? Math.floor(100 * tile.done / Math.max(1, tile.spec.totalSteps)) : 0) + "%";
+  }
 
   function refreshBuildStatus() {
     var message = null;
@@ -2077,6 +2091,11 @@
   var sliceSteps = {};
   var sliceCalibrated = {};
   var sliceTooHeavy = {};
+  // Adaptive Substeps: the most a step may take, by precision, where that is under the scene's N.
+  var substepCaps = {};
+  // While a draw is timed: every pixel takes substepFloor substeps, of substepTrial at most when set.
+  var substepFloor = 0, substepTrial = 0;
+  var substepCapChanged = false, substepCapToast = null;
   // "auto" or a rung (the Settings override). Page state: Auto on arrival unless changed on the builder page.
   var precisionMode = sharedSettings.readPrecision(PRECISION_LADDER);
 
@@ -2519,6 +2538,7 @@
     gl.scissor(0, 0, blockWidth, rowCount);
     gl.useProgram(sampler.program);
     gl.uniform1i(sampler.uniforms.sampleField, 1);
+    setSubstepUniforms(sampler.uniforms, sampler.precision);
     // The FULL block, not the band: the shader divides by this to get uv.
     gl.uniform2f(sampler.uniforms.resolution, blockWidth, blockHeight);
     gl.uniform1f(sampler.uniforms.gridStride, 1);
@@ -2980,12 +3000,12 @@
     if (AppTips.view() === "grid" && !AppTips.showing()) scheduleColorSpreadCheck();
   }, Math.max(0, ADVANCED_MODE_TIP_PAGE_MS - performance.now()));
 
-  // Planet Mode at zoom 150 or more, substeps off: opens Settings at the switch, and OK turns it on.
+  // Planet Mode at zoom 150 or more, substeps off: opens Settings at the slider, and OK sets it to 32.
   var ADAPTIVE_SUBSTEPS_TIP_ZOOM = 150;
   var adaptiveSubstepsField = document.getElementById("adaptive-substeps-field");
-  var adaptiveSubstepsCheckbox = document.getElementById("adaptive-substeps-checkbox");
+  var ADAPTIVE_SUBSTEPS_TIP_N = 32;
   function maybeShowAdaptiveSubstepsTip() {
-    if (!scene || !scene.mutualGravity || scene.adaptiveSubsteps || global.AppMode.isSimple() ||
+    if (!scene || !scene.mutualGravity || PhysicsEngine.substepsOf(scene) || global.AppMode.isSimple() ||
         DEFAULT_SCALE / view.scale < ADAPTIVE_SUBSTEPS_TIP_ZOOM) {
       AppTips.drop("adaptive-substeps");
       return false;
@@ -2994,7 +3014,7 @@
     settingsMenu.set(true);
     adaptiveSubstepsField.scrollIntoView({ block: "nearest" });
     if (AppTips.show("adaptive-substeps", adaptiveSubstepsField, function () {
-      if (!adaptiveSubstepsCheckbox.checked) adaptiveSubstepsCheckbox.click();
+      global.AdaptiveSubsteps.set(ADAPTIVE_SUBSTEPS_TIP_N);
     })) return true;
     scheduleColorSpreadCheck();
     return false;
@@ -3165,7 +3185,7 @@
   // A bound grid program's uniforms for a full-res picture width x height px.
   function setGridUniforms(pass, width, height, stride, originX, originY, steps, bounceMax, sampleField) {
     gl.uniform1i(pass.uniforms.sampleField, sampleField);
-    gl.uniform1i(pass.uniforms.substepFloor, substepFloor);
+    setSubstepUniforms(pass.uniforms, pass.precision);
     gl.uniform2f(pass.uniforms.resolution, width, height);
     gl.uniform1f(pass.uniforms.gridStride, stride);
     gl.uniform2f(pass.uniforms.gridOrigin, originX, originY);
@@ -3908,8 +3928,8 @@
           if (!job) {
             if (!compiled) {
               var points = indices.map(function (n) { return worldPoints[n]; }), p = points[0];
-              compiled = batched ? PhysicsGridCodegen.compileHoverBatchGLSL(scene, points, steps, precision)
-                : PhysicsGridCodegen.compileHoverTrajectoryGLSL(scene, p.x, p.y, steps, precision, p.xLo, p.yLo);
+              compiled = withMapSubsteps(batched ? PhysicsGridCodegen.compileHoverBatchGLSL(scene, points, steps, precision)
+                : PhysicsGridCodegen.compileHoverTrajectoryGLSL(scene, p.x, p.y, steps, precision, p.xLo, p.yLo), precision);
             }
             if (PhysicsGPU.trajectoryProgramPending(compiled)) {
               handle.waiting = true;
@@ -7947,7 +7967,7 @@
   // The replay of `worldPoint` at `precision`. Throws if the GPU run does; no bodies gives an empty trajectory.
   function replayAt(worldPoint, precision) {
     var steps = hoverStepCount();
-    var compiled = PhysicsGridCodegen.compileHoverTrajectoryGLSL(scene, worldPoint.x, worldPoint.y, steps, precision, worldPoint.xLo, worldPoint.yLo);
+    var compiled = withMapSubsteps(PhysicsGridCodegen.compileHoverTrajectoryGLSL(scene, worldPoint.x, worldPoint.y, steps, precision, worldPoint.xLo, worldPoint.yLo), precision);
     return replayFromTrajectory(worldPoint, PhysicsGPU.runCompiledTrajectoryOnGPU(compiled, steps));
   }
   function replayFromTrajectory(worldPoint, trajectory) {
@@ -8020,7 +8040,7 @@
       showHoverEmpty();
     }
     try {
-      compiled = PhysicsGridCodegen.compileHoverTrajectoryGLSL(scene, worldPoint.x, worldPoint.y, steps, precision, worldPoint.xLo, worldPoint.yLo);
+      compiled = withMapSubsteps(PhysicsGridCodegen.compileHoverTrajectoryGLSL(scene, worldPoint.x, worldPoint.y, steps, precision, worldPoint.xLo, worldPoint.yLo), precision);
     } catch (err) {
       failed(err);
       return;
@@ -8981,7 +9001,7 @@
     ).join("\n"));
   }
 
-  var PLAYBACK_STEP_UNIFORMS = ["resolution", "gridStride", "gridOrigin", "centerHi", "centerLo", "centerLo2", "centerLo3", "scale", "state", "init", "baseStep", "steps", "group", "tileOrigin", "stencil", "substepFloor"];
+  var PLAYBACK_STEP_UNIFORMS = ["resolution", "gridStride", "gridOrigin", "centerHi", "centerLo", "centerLo2", "centerLo3", "scale", "state", "init", "baseStep", "steps", "group", "tileOrigin", "stencil", "substepFloor", "substepN", "substepScale"];
   var PLAYBACK_COLOR_UNIFORMS = ["state", "stateSize", "stateSteps", "gridStride", "colorZoom", "lowSaturation", "colorBlind", "fadeAt", "durationSteps", "bounceMax", "displayMode", "targetOrigin", "stencil", "sampleField", "ftleInit", "ftleRange"];
 
   function finishedPlaybackProgram(build, uniformNames) {
@@ -9128,10 +9148,86 @@
 
   // Times run(k) (a draw of k steps plus a readback) for k = 1, 2, 4... up to kMax, judging each by its time
   // above a bare readback; each timed draw is at most double one seen to be short. Times are per draw.
-  // Adaptive Substeps: timed runs take every step at the most substeps, the cost a close pass reaches.
-  var substepFloor = 0;
-  function calibrateRun(run, readOnly, kMax, draws) {
-    substepFloor = PhysicsEngine.MAX_SUBSTEPS;
+  // ---- Adaptive Substeps: how many a step may take ----
+  // A step can cost up to N substeps' worth and a draw holds at least one step, so the scene's N is only used
+  // where a single step at N fits a safe draw; otherwise the most that fits, per precision, until the scene or N changes.
+  // The most substeps a step takes at `precision`: 0 when the programs have none, 1 for plain steps.
+  function substepN(precision) {
+    if (!PhysicsEngine.adaptiveSubstepsOn(scene)) return 0;
+    return Math.min(PhysicsEngine.substepsOf(scene), substepCaps[precision] || Infinity);
+  }
+  function setSubstepUniforms(u, precision) {
+    if (!u.substepN) return;
+    var n = substepTrial || substepN(precision);
+    gl.uniform1i(u.substepN, n);
+    gl.uniform1f(u.substepScale, PhysicsGPU.substepScale(n));
+    gl.uniform1i(u.substepFloor, substepFloor);
+  }
+  // Caps only come down, so two timings of one precision can't take turns undoing each other.
+  function lowerSubstepCap(precision, most) {
+    most = most < PhysicsEngine.SUBSTEP_NOTCHES[1] ? 1 : most;
+    if (most >= substepN(precision)) return;
+    substepCaps[precision] = most;
+    substepCapChanged = true;
+  }
+  // Times one step forced to 1, 2, 4... substeps, each at most double one seen to be quick, and caps `precision`
+  // at the most whose step stayed under the longest draw allowed.
+  function measureSubstepCap(run, readOnly, draws, precision) {
+    var wanted = substepN(precision), limit = 0.8 * sliceSingleStepLimitMs();
+    if (wanted <= 1) return;
+    function timed() { return run(1) / draws; }
+    var most = 1, took = 0;
+    try {
+      substepTrial = substepFloor = 1;
+      timed();
+      timed();
+      var idle = Math.min(readOnly(), readOnly(), readOnly()) / draws;
+      for (;;) {
+        substepTrial = substepFloor = most;
+        took = Math.min(timed(), timed()) - idle;
+        // A slow reading may be a wait behind other GPU work: the quickest of four decides.
+        if (took > limit / 2) took = Math.min(took, timed() - idle, timed() - idle);
+        if (most >= wanted || took > limit / 2) break;
+        most = Math.min(most * 2, wanted);
+      }
+    } finally {
+      substepTrial = substepFloor = 0;
+    }
+    if (took > limit && most > 1) most = Math.ceil(most / 2);
+    lowerSubstepCap(precision, most);
+  }
+  // Between frames: a lowered cap restarts the picture and Inspect, and tells the user.
+  function applySubstepCapChange() {
+    if (!substepCapChanged) return;
+    substepCapChanged = false;
+    var precision = effectivePrecision(), most = substepN(precision), asked = PhysicsEngine.substepsOf(scene);
+    if (most > 0 && most < asked && substepCapToast !== precision + most) {
+      substepCapToast = precision + most;
+      global.AppMessage.toast(most > 1 ? "Adaptive Substeps lowered to " + most + " here: " + asked + " is too slow for this GPU."
+        : "Adaptive Substeps is off here: " + asked + " is too slow for this GPU.");
+    }
+    // A movie frame or an export in flight timed its precision before drawing at it.
+    if (exportJob) return;
+    if (stillJob) { progressive.tile = null; progressive.tileX = 0; markDirty(); return; }
+    rerunSceneView(global.FractalGrid.shareState().view, "timings");
+  }
+  PhysicsGPU.setSubstepLimitHook(function (precision, most) { lowerSubstepCap(precision, most); });
+  // An Inspect run takes the substeps the map's pixels do at its precision.
+  function withMapSubsteps(compiled, precision) {
+    if (compiled.substeps) compiled.substeps = substepN(precision);
+    return compiled;
+  }
+  // For the crash guard and the Settings readout.
+  function noteSubstepState() {
+    var on = PhysicsEngine.adaptiveSubstepsOn(scene);
+    global.AdaptiveSubsteps.busy(on && (!progressive.complete || !!stillJob || !!exportJob));
+    global.AdaptiveSubsteps.limited(on ? substepN(effectivePrecision()) : null);
+  }
+
+  // Timed runs take every step at the most substeps, the cost a close pass reaches.
+  function calibrateRun(run, readOnly, kMax, draws, precision) {
+    measureSubstepCap(run, readOnly, draws, precision);
+    substepFloor = substepN(precision);
     try { return calibrateRunAt(run, readOnly, kMax, draws); } finally { substepFloor = 0; }
   }
   function calibrateRunAt(run, readOnly, kMax, draws) {
@@ -9253,7 +9349,7 @@
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       return performance.now() - startedAt;
     }
-    var reading = calibrateRun(read, function () { return read(0); }, Math.max(1, simulationSteps), 1);
+    var reading = calibrateRun(read, function () { return read(0); }, Math.max(1, simulationSteps), 1, "f32");
     freeTarget(target);
     gl.viewport(0, 0, canvas.width, canvas.height);
     noteCalibration(retryKey, reading.trusted);
@@ -9307,6 +9403,7 @@
     sliceTooHeavy = {};
     f32StepMs = {};
     calibrationRetries = {};
+    substepCaps = {};
   }
 
   // Grow-only: reallocating two float array textures per size change costs more than the tile.
@@ -9361,7 +9458,7 @@
     gl.uniform1i(u.init, job.started ? 0 : 1);
     gl.uniform1i(u.baseStep, job.done);
     gl.uniform1i(u.steps, k);
-    gl.uniform1i(u.substepFloor, substepFloor);
+    setSubstepUniforms(u, job.programs.precision);
     gl.uniform2f(u.tileOrigin, spec.tileX, spec.tileY);
     gl.uniform1i(u.stencil, spec.stencil);
     gl.bindFramebuffer(gl.FRAMEBUFFER, st.fbo);
@@ -9459,10 +9556,17 @@
     var calibrationStartedAt = performance.now();
     var stepsMax = sliceStepsMax(), targetMs = sliceTargetMs();
     // Per draw: a multi-group state is one draw per group.
-    var reading = calibrateRun(read, function () { return read(0); }, stepsMax, programs.groups);
     var retryKey = "slice:" + precision;
     var lastTry = !!calibrationRetries[retryKey] && calibrationRetries[retryKey].left <= 0;
-    if (reading.k === 1 && reading.ranMs > sliceSingleStepLimitMs() && (reading.trusted || lastTry)) {
+    var reading, heavy;
+    // A step too long to draw gives up substeps, a half at a time, before it gives up the precision.
+    for (;;) {
+      reading = calibrateRun(read, function () { return read(0); }, stepsMax, programs.groups, precision);
+      heavy = reading.k === 1 && reading.ranMs > sliceSingleStepLimitMs() && (reading.trusted || lastTry);
+      if (!heavy || substepN(precision) <= 1) break;
+      lowerSubstepCap(precision, Math.floor(substepN(precision) / 2));
+    }
+    if (heavy) {
       sliceTooHeavy[precision] = true;
       sliceSteps[precision] = SLICE_STEPS_MIN;
       delete calibrationRetries[retryKey];
@@ -9725,7 +9829,7 @@
     gl.uniform1i(u.init, pass.init ? 1 : 0);
     gl.uniform1i(u.baseStep, pass.from);
     gl.uniform1i(u.steps, pass.steps);
-    gl.uniform1i(u.substepFloor, substepFloor);
+    setSubstepUniforms(u, res.programs.precision);
     gl.uniform2f(u.tileOrigin, 0, 0);
     gl.uniform1i(u.stencil, 1);
     gl.bindFramebuffer(gl.FRAMEBUFFER, playbackGpu.fbo);
@@ -10206,6 +10310,8 @@
     pumpPendingInspect();
     showLockProgress();
     retryCalibrations(now);
+    applySubstepCapChange();
+    noteSubstepState();
     if (dirty) { resetProgressive(); dirty = false; }
     releasePlaybackIfViewMoved();
     if (mapWaitsForInspect()) {
@@ -10351,12 +10457,17 @@
     rerunSceneView(shared);
   };
 
-  global.FractalGrid.setAdaptiveSubsteps = function (on) {
-    if (!!scene.adaptiveSubsteps === on) return;
-    var shared = global.FractalGrid.shareState().view;
-    scene.adaptiveSubsteps = on;
-    if (on) AppTips.done("adaptive-substeps");
-    rerunSceneView(shared);
+  // n: the most substeps per step, 0 for off. Only off <-> on builds programs; another N keeps them and is timed again.
+  global.FractalGrid.setAdaptiveSubsteps = function (n) {
+    if (PhysicsEngine.substepsOf(scene) === n) return;
+    var was = PhysicsEngine.adaptiveSubstepsOn(scene);
+    var shared = contextLost ? null : global.FractalGrid.shareState().view;
+    scene.adaptiveSubsteps = n;
+    var now = PhysicsEngine.adaptiveSubstepsOn(scene);
+    if (contextLost || (!was && !now)) return;
+    if (n) AppTips.done("adaptive-substeps");
+    substepCapToast = null;
+    rerunSceneView(shared, was === now ? "programs" : null);
   };
 
   global.FractalGrid.setHookeSprings = function (on) {
@@ -10367,13 +10478,25 @@
   };
 
   // After a scene flag changes from Settings: recompile and rerun the same view, Inspect and keyframes.
-  function rerunSceneView(shared) {
+  // keep: "programs" drops the pictures and what was timed, "timings" only the pictures.
+  function rerunSceneView(shared, keep) {
     showHoverEmpty();
     reuse.image = null;
     reuseDropSource();
-    releaseAllPlayback();
-    discardAllPasses();
-    releaseAllSliceStates();
+    if (keep) {
+      stopTimelineClock();
+      timeline.following = false;
+      releasePlaybackTextures();
+    } else {
+      releaseAllPlayback();
+      discardAllPasses();
+    }
+    if (keep === "timings") {
+      progressive.tile = null;
+      progressive.tileX = 0;
+    } else {
+      releaseAllSliceStates();
+    }
     bounceMaxProbe.measuredKey = null;
     bounceMaxProbe.key = null;
     precisionRaises = [];
@@ -11280,7 +11403,7 @@
     var s = ShareUrl.decode(job.fragment).scene;
     var sceneJSON = snakeKeys({
       bodies: s.bodies, hinges: s.hinges, springs: s.springs, xInput: s.xInput, yInput: s.yInput, invertYInput: s.invertYInput, output: s.output,
-      edgeMode: s.edgeMode, mutualGravity: s.mutualGravity, collisionsEnabled: s.collisionsEnabled, adaptiveSubsteps: !!s.adaptiveSubsteps, hookeSprings: !!s.hookeSprings, friction: s.friction,
+      edgeMode: s.edgeMode, mutualGravity: s.mutualGravity, collisionsEnabled: s.collisionsEnabled, adaptiveSubsteps: PhysicsEngine.substepsOf(s), hookeSprings: !!s.hookeSprings, friction: s.friction,
       simulationSteps: s.simulationSteps, frameWidth: s.frameWidth, frameHeight: s.frameHeight,
     });
     sceneJSON.view = exportViewJSON(job.view);
@@ -11783,6 +11906,7 @@
     sliceSteps = {};
     sliceCalibrated = {};
     sliceTooHeavy = {};
+    substepCaps = {};
     progressive.tile = null;
     progressive.tileX = 0;
     ladderBudgets = {};
@@ -12209,7 +12333,12 @@
     contextLost = true;
     var rec = noteContextLoss();
     var entry = recordContextLoss(e, rec); // before the lowering: the record is what the page was doing
-    entry.lowered = lowerSettingsForReload();
+    var substepsOn = PhysicsEngine.adaptiveSubstepsOn(scene);
+    if (substepsOn) {
+      global.AdaptiveSubsteps.failed("Adaptive Substeps was turned off because the browser reset this page\u2019s graphics while it was on.", true);
+    }
+    // A first loss with substeps on gives up only the substeps.
+    entry.lowered = substepsOn && rec.n <= 1 ? false : lowerSettingsForReload();
     saveContextLossLog();
     showDebugLog(contextLossReportText());
     if (rec.n > CONTEXT_LOSS_MAX_AUTO_RELOADS) {
