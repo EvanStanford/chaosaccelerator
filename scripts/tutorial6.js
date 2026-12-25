@@ -8,7 +8,7 @@
 
   var LINK = "#map/v:1.0,body:ci:142.5413:333.2525:0:45;ci:-299.442:115.6453:0:45!;ci:445.3265:110.7049:0:45!,xinp:0.x," +
     "yinp:0.y,outp:0.y,step:500,frmw:1498,frmh:1080,ctrx:266.40407287,ctry:177.70526446,zoom:19.08162868";
-  var ASSETS = "assets/tutorial-ring/", TAG = "?v=m338";
+  var ASSETS = "assets/tutorial-ring/", TAG = "?v=m339";
 
   // Places on the map are in map px: the link's view at 1080p, x right and y down from its top left. The stage is
   // 1920 x 1080 units, scaled to the movie.

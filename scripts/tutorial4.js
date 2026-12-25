@@ -11,8 +11,8 @@
   // tutorial.js's map in map units (the ball's offset from its place in the link, y up): 9 x 9 squares of 45 x 117.
   // Its picture has a texel every 1/256 of a square, edges included. u = 0, v = 0 is dead center on the 2 m row.
   var MAP = { left: -192.9, top: 292.5, width: 405, height: 1053 };
-  var MAP_PICTURE = "assets/tutorial-map.png?v=m338", MAP_TEXELS = 2305;
-  var ZOOM_DIR = "assets/tutorial-zoom/", ZOOM_TAG = "?v=m338";
+  var MAP_PICTURE = "assets/tutorial-map.png?v=m339", MAP_TEXELS = 2305;
+  var ZOOM_DIR = "assets/tutorial-zoom/", ZOOM_TAG = "?v=m339";
   var MAP_FADE = 0.1; // the map's picture gives way to the rendered levels over this many halvings
 
   // Half the lit width of each bounce count's strip on the 2 m row, in map units, centered on u = 0.

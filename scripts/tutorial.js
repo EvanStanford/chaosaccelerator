@@ -151,7 +151,7 @@
     { w: 1 / 64, h: 1 / 64, ox: 0, oy: 0, grid: 0, blend: true },
     { w: 1 / 128, h: 1 / 128, ox: 0, oy: 0, grid: 0, blend: true },
     // Rendered ahead of time from LINK with 16 x 4 samples a pixel, so lines thinner than a pixel stay whole.
-    { w: 1 / 256, h: 1 / 256, ox: 0, oy: 0, grid: 0, blend: true, picture: "assets/tutorial-map.png?v=m338" },
+    { w: 1 / 256, h: 1 / 256, ox: 0, oy: 0, grid: 0, blend: true, picture: "assets/tutorial-map.png?v=m339" },
   ];
   // From EXACT_LEVELS on, a new point is run only where the last level's points around it differ by more than
   // SMOOTH_T, and is their average elsewhere.

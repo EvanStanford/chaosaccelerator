@@ -191,11 +191,11 @@ a crease each time a planet passed each kink.
 
 The size of the time step can cause false discontinuities too. The force is
 sampled once per time step. That works while forces change slowly. But when
-Planet Mode bodies pass very close together, or a spring is near 0 length, the
-force changes a lot within one step and the integration error becomes large.
-On the map this shows up as wavy bands and false discontinuities. Adaptive
-Substeps solves this by splitting those steps into substeps, so the time step
-shrinks only where it is needed.
+Planet Mode bodies pass very close together, a spring is near 0 length, or a
+hinged object swings fast, the force changes a lot within one step and the
+integration error becomes large. On the map this shows up as wavy bands and
+false discontinuities. Adaptive Substeps solves this by splitting those steps
+into substeps, so the time step shrinks only where it is needed.
 
 Each substep is itself done in three parts: forward 1.35 of the substep, back
 1.70, then forward 1.35 again. The three add up to one substep, and going

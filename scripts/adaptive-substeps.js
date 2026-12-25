@@ -13,9 +13,9 @@
   var BUSY_KEY = "adaptiveSubstepsBusy";
   var NOTE_KEY = "adaptiveSubstepsNote";
   var CRASH_NOTE = "Adaptive Substeps was turned off because the page stopped while rendering with it.";
-  var ABOUT = "Splits each step into smaller steps when objects pass close together or a spring moves fast. " +
+  var ABOUT = "Splits each step into smaller steps when objects pass close together, a spring moves fast or a hinged object swings fast. " +
     "Raise it until the picture stops changing. Higher is slower.";
-  var NO_EFFECT = "Adaptive Substeps is only advantageous in Planet Mode or in scenes with springs.";
+  var NO_EFFECT = "Adaptive Substeps is only advantageous in Planet Mode or in scenes with springs or hinges.";
 
   var framed;
   try { framed = global.top !== global; } catch (err) { framed = true; }

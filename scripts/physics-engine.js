@@ -282,9 +282,10 @@
     return { x: ax, y: ay };
   }
 
-  // ---- Adaptive Substeps (scene.adaptiveSubsteps = N, Planet Mode or springs): a step's pull is taken in K substeps,
-  // K from the quickest pair or spring and at most N, so a pass by a planet or through a spring's zero length is
-  // followed within the step. Each substep is Yoshida's fourth-order triple of kick-drift-kicks.
+  // ---- Adaptive Substeps (scene.adaptiveSubsteps = N, Planet Mode, springs or hinges): a step's pull is taken in K
+  // substeps, K from the quickest pair, spring or hinged body and at most N, so a pass by a planet, through a
+  // spring's zero length or around a hinge is followed within the step. Each substep is Yoshida's fourth-order
+  // triple of kick-drift-kicks.
   var SUBSTEP_NOTCHES = [0, 8, 16, 32, 64, 128, 256];
   var MAX_SUBSTEPS = 256;
   var YOSHIDA_C = 1 / (2 - Math.cbrt(2)), SUBSTEP_LEGS = [YOSHIDA_C, 1 - 2 * YOSHIDA_C, YOSHIDA_C];
@@ -294,7 +295,7 @@
     if (n === true) return 32;
     return typeof n === "number" && n >= 1 ? Math.min(MAX_SUBSTEPS, Math.floor(n)) : 0;
   }
-  function substepsApply(scene) { return !!scene.mutualGravity || sceneSprings(scene).length > 0; }
+  function substepsApply(scene) { return !!scene.mutualGravity || sceneSprings(scene).length > 0 || !!hingeSubsteps(scene); }
   function adaptiveSubstepsOn(scene) { return substepsOf(scene) > 0 && substepsApply(scene); }
   // Plain Hooke's gap floor, as a share of the rest length.
   var SPRING_SUBSTEP_FLOOR = 1 / 1024;
@@ -320,7 +321,8 @@
 
   // N substeps per pass time: the gap (centers less segment half lengths, no nearer than
   // touching) over the closing speed plus the orbital speed there; per spring, the closing speed over its length
-  // (no shorter than the core) plus its frequency there. Must agree with the GLSL copy in physics-gpu.js.
+  // (no shorter than the core) plus its frequency there; per hinged body, its spin plus the rate it would swing at
+  // alone on that hinge. Must agree with the GLSL copy in physics-gpu.js.
   function adaptiveSubstepCount(scene, dt) {
     var bodies = scene.bodies, rate = 0, most = substepsOf(scene);
     sceneSprings(scene).forEach(function (sp) { rate = Math.max(rate, springSubstepRate(scene, sp, dt)); });
@@ -336,6 +338,14 @@
         rate = Math.max(rate, (Math.hypot(dvx, dvy) + Math.sqrt(gm / s)) / s);
       }
     }
+    var hinged = hingeSubsteps(scene);
+    if (hinged) hinged.sides.forEach(function (pair) {
+      pair.forEach(function (sd) {
+        if (sd.fixed) return;
+        var b = bodies[sd.body], arm = Math.hypot(sd.local.x, sd.local.y);
+        rate = Math.max(rate, Math.abs(b.w) + Math.sqrt(GRAVITY * arm / (b.invMass / b.invInertia + arm * arm)));
+      });
+    });
     return Math.max(1, Math.min(most, Math.ceil(rate * dt * most)));
   }
 
@@ -383,10 +393,23 @@
     return { x: ax, y: ay };
   }
 
+  // A hinged body's half kick in a substep leg. With friction the leg's first is implicit in the velocity and its
+  // second explicit, so a leg taken backward undoes one taken forward, which Yoshida's triple relies on.
+  function hingedKick(v, dt, a, maxSpeed, friction, first) {
+    if (!(friction > 0)) return advanceVelocity(v.x, v.y, dt, a.x, a.y, maxSpeed, 0);
+    var scale = softCapScale(v.x, v.y, dt, maxSpeed), x = friction * dt;
+    var vx = first ? (v.x + a.x * dt) / (1 + x) : v.x * (1 - x) + a.x * dt;
+    var vy = first ? (v.y + a.y * dt) / (1 + x) : v.y * (1 - x) + a.y * dt;
+    return { x: vx * scale, y: vy * scale };
+  }
+
   // Substeps for the free bodies on no hinge and not nearContact; the others move on at vFull. The stored velocity trails the position
   // by half a step on both ends, as a plain step's does. vFull becomes the chord and acc the constant acceleration
   // that ends on the same velocity, so the rest of the step runs as usual. Segments keep the step's start axis.
-  function adaptiveSubsteps(scene, k, acc, u, vFull, dt, maxSpeed, friction) {
+  // The bodies of `hinged` take the substeps too, turning, with a hinge impulse before each move. Returns what the
+  // rest of the step adds to each as shakeHinges does: x, y, w to its velocity and spin, `turn` to the spin it
+  // moves at. null with no `hinged`, or when one turns too far in a leg.
+  function adaptiveSubsteps(scene, k, acc, u, vFull, dt, maxSpeed, friction, hinged) {
     var bodies = scene.bodies, n = bodies.length, i, s, t = 0;
     // Outside Planet Mode a body on no spring has nothing but uniform gravity, which substeps leave as it is.
     var near = nearContact(scene, dt);
@@ -397,37 +420,66 @@
     var apart = collisionsEnabled(scene) && scene.mutualGravity ? bodies.map(function (bi) {
       return bodies.map(function (bj) { return bi === bj || !shapesTouch(bi, poseOf(bi), bj, poseOf(bj)); });
     }) : null;
-    var poses = bodies.map(poseOf), v = new Array(n), a = new Array(n);
+    var poses = bodies.map(poseOf), v = new Array(n), a = new Array(n), w = new Array(n);
+    var turning = hinged ? hinged.moved : [], turns = [], trig = { sn: [], cs: [] }, rubbed = hinged && friction > 0;
+    turning.forEach(function (m) { subs[m] = turns[m] = true; w[m] = bodies[m].w; trig.sn[m] = Math.sin(bodies[m].angle); trig.cs[m] = Math.cos(bodies[m].angle); });
+    function project(vel, lin) { addHingeImpulses(hinged, hingeVelocityImpulses(hinged, bodies, trig, vel, w, lin), vel, w); }
     for (i = 0; i < n; i++) {
       if (!subs[i]) continue;
       a[i] = { x: acc[i].x, y: acc[i].y };
       // The half steps to and from the stored velocity skip the cap; the substeps take it.
-      v[i] = advanceVelocity(u[i].x, u[i].y, dt / 2, a[i].x, a[i].y, Infinity, friction);
+      v[i] = turns[i] ? hingedKick(u[i], dt / 2, a[i], Infinity, friction, false)
+        : advanceVelocity(u[i].x, u[i].y, dt / 2, a[i].x, a[i].y, Infinity, friction);
     }
+    // Friction acts on the velocity and not the spin, so each kick with it is followed by the hinges' own.
+    if (rubbed) project(v, 1);
     for (s = 0; s < 3 * k; s++) {
       var h = dt / k * SUBSTEP_LEGS[s % 3];
       t += h;
       for (i = 0; i < n; i++) {
+        if (subs[i]) v[i] = turns[i] ? hingedKick(v[i], h / 2, a[i], maxSpeed, friction, true) : advanceVelocity(v[i].x, v[i].y, h / 2, a[i].x, a[i].y, maxSpeed, friction);
+      }
+      if (hinged) {
+        var dv = hingeImpulses(hinged, bodies, poses, v, w, h, trig, rubbed ? 1 / (1 + friction * h / 2) : 1);
+        if (!dv) return null;
+        addHingeImpulses(hinged, dv, v, w);
+      }
+      for (i = 0; i < n; i++) {
         if (bodies[i].isAnchored) continue;
         if (!subs[i]) { poses[i].x = bodies[i].x + vFull[i].x * t; poses[i].y = bodies[i].y + vFull[i].y * t; continue; }
-        v[i] = advanceVelocity(v[i].x, v[i].y, h / 2, a[i].x, a[i].y, maxSpeed, friction);
         poses[i].x += v[i].x * h;
         poses[i].y += v[i].y * h;
       }
+      turning.forEach(function (m) { poses[m].angle += w[m] * h; });
       var base = substepBasePull(scene, poses, dt);
       for (i = 0; i < n; i++) if (subs[i]) a[i] = substepPull(scene, i, poses, apart, base);
-      for (i = 0; i < n; i++) if (subs[i]) v[i] = advanceVelocity(v[i].x, v[i].y, h / 2, a[i].x, a[i].y, maxSpeed, friction);
+      for (i = 0; i < n; i++) {
+        if (subs[i]) v[i] = turns[i] ? hingedKick(v[i], h / 2, a[i], maxSpeed, friction, false) : advanceVelocity(v[i].x, v[i].y, h / 2, a[i].x, a[i].y, maxSpeed, friction);
+      }
+      if (rubbed) project(v, 1);
     }
     // dt * phi: what a unit acceleration adds over the step, times the soft cap's scale on this body's leg.
     var unit = advanceVelocity(0, 0, dt, 1, 0, Infinity, friction).x;
+    var ends = v.map(function (vi, m) {
+      if (!subs[m]) return null;
+      return turns[m] ? hingedKick(vi, -dt / 2, a[m], Infinity, friction, true) : advanceVelocity(vi.x, vi.y, -dt / 2, a[m].x, a[m].y, Infinity, friction);
+    });
+    if (hinged) project(ends, rubbed ? 1 / (1 - friction * dt / 2) : 1);
+    var impulses = hinged ? new Array(n) : null;
     for (i = 0; i < n; i++) {
       if (!subs[i]) continue;
-      var end = advanceVelocity(v[i].x, v[i].y, -dt / 2, a[i].x, a[i].y, Infinity, friction);
-      var unitI = unit * softCapScale(u[i].x, u[i].y, dt, maxSpeed);
-      acc[i].x += (end.x - vFull[i].x) / unitI;
-      acc[i].y += (end.y - vFull[i].y) / unitI;
-      vFull[i] = { x: (poses[i].x - bodies[i].x) / dt, y: (poses[i].y - bodies[i].y) / dt };
+      var chord = { x: (poses[i].x - bodies[i].x) / dt, y: (poses[i].y - bodies[i].y) / dt };
+      if (turns[i]) {
+        impulses[i] = { x: ends[i].x - vFull[i].x, y: ends[i].y - vFull[i].y, w: w[i] - bodies[i].w,
+          turn: (poses[i].angle - bodies[i].angle) / dt - bodies[i].w };
+      } else {
+        var unitI = unit * softCapScale(u[i].x, u[i].y, dt, maxSpeed);
+        acc[i].x += (ends[i].x - vFull[i].x) / unitI;
+        acc[i].y += (ends[i].y - vFull[i].y) / unitI;
+      }
+      vFull[i] = chord;
     }
+    return impulses;
   }
 
   // ---- Springs: a FORCE, not a constraint (massless, collides with nothing). Shape:
@@ -1533,110 +1585,173 @@
     return { x: bodyB.x + rB.x, y: bodyB.y + rB.y };
   }
 
-  // ---- Hinge impulses for the start pose (RATTLE's position half) ----
-  // One impulse per hinge at the step's start, along the start-pose arms, sized so the two anchors meet
-  // after the whole-step move x += (vFull + dv) dt, angle += (spin + dw) dt. The gap is nonlinear in the
-  // impulse (the arms turn), so Newton on every hinge at once: a dense 2H x 2H system, eliminated without
-  // pivoting in the order the GLSL unrolls. Must agree with generateStepOnceGLSL's shake block.
+  // ---- Hinge impulses (RATTLE) ----
   function hingeShakeIterations(hingeCount) { return hingeCount === 1 ? 2 : 3; }
-  // Past a radian per step the predicted arms are meaningless and the Jacobian can lose its sign.
+  // A substep's leg turns little, so two passes close its joints.
+  var HINGE_SUBSTEP_ITERATIONS = 2;
+  // Past a radian per move the predicted arms are meaningless and the Jacobian can lose its sign.
   var HINGE_SHAKE_SPIN_LIMIT = 1;
   function rotateBy(v, sn, cs) { return { x: v.x * cs - v.y * sn, y: v.x * sn + v.y * cs }; }
-  // Returns {x, y, w} per body a shaken hinge moves (null elsewhere), with dv already in vFull; null when the
-  // scene has nothing to shake or a hinged body turns too fast this step (the projection then closes the joints).
-  function shakeHinges(scene, bodies, vFull, alpha, swing, dt) {
-    var hinges = [], i, h, k, it;
-    for (h = 0; h < scene.hinges.length; h++) {
-      var hg = scene.hinges[h];
-      var aFixed = hg.bodyA === null || bodies[hg.bodyA].isAnchored, bFixed = bodies[hg.bodyB].isAnchored;
-      if (!aFixed || !bFixed) hinges.push(hg);
-    }
-    if (!hinges.length) return null;
-    var n = bodies.length, dv = new Array(n), w0 = new Array(n), s0 = new Array(n), c0 = new Array(n);
-    function touch(idx) {
-      if (idx === null || bodies[idx].isAnchored || dv[idx]) return;
-      dv[idx] = { x: 0, y: 0, w: 0 };
-      w0[idx] = springSpin(bodies[idx].w, alpha[idx], swing[idx], dt);
-      s0[idx] = Math.sin(bodies[idx].angle); c0[idx] = Math.cos(bodies[idx].angle);
-    }
-    for (h = 0; h < hinges.length; h++) { touch(hinges[h].bodyA); touch(hinges[h].bodyB); }
-    for (i = 0; i < n; i++) if (dv[i] && Math.abs(w0[i]) * dt > HINGE_SHAKE_SPIN_LIMIT) return null;
-    // Each hinge's two sides: a fixed point, or a free body with its sign and start-pose arm.
-    var sides = hinges.map(function (hinge) {
+
+  // The hinges with a side that can move, each side a fixed point or a free body with its sign and local anchor,
+  // and the free bodies they move; null with none.
+  function hingeSides(scene) {
+    var bodies = scene.bodies, sides = [], moved = [];
+    scene.hinges.forEach(function (hinge) {
       function side(idx, local, sign) {
         if (idx === null) return { fixed: local };
         var b = bodies[idx];
         if (b.isAnchored) { var r = rotateVec(local, b.angle); return { fixed: { x: b.x + r.x, y: b.y + r.y } }; }
-        return { body: idx, sign: sign, local: local, r0: rotateBy(local, s0[idx], c0[idx]) };
+        return { body: idx, sign: sign, local: local };
       }
-      return [side(hinge.bodyA, hinge.localAnchorA, -1), side(hinge.bodyB, hinge.localAnchorB, 1)];
+      var pair = [side(hinge.bodyA, hinge.localAnchorA, -1), side(hinge.bodyB, hinge.localAnchorB, 1)];
+      if (pair[0].fixed && pair[1].fixed) return;
+      sides.push(pair);
+      pair.forEach(function (sd) { if (!sd.fixed && moved.indexOf(sd.body) === -1) moved.push(sd.body); });
     });
-    var H = hinges.length, N = 2 * H, iters = hingeShakeIterations(H);
-    var xE = new Array(n), yE = new Array(n), sE = new Array(n), cE = new Array(n), rE = new Array(H), g = new Array(H);
-    var J = new Array(N * N), rhs = new Array(N);
-    for (it = 0; it < iters; it++) {
-      for (i = 0; i < n; i++) {
-        if (!dv[i]) continue;
-        var aE = bodies[i].angle + (w0[i] + dv[i].w) * dt;
-        sE[i] = Math.sin(aE); cE[i] = Math.cos(aE);
-        xE[i] = bodies[i].x + (vFull[i].x + dv[i].x) * dt;
-        yE[i] = bodies[i].y + (vFull[i].y + dv[i].y) * dt;
-      }
-      for (h = 0; h < H; h++) {
-        var ends = [], arms = [];
-        for (k = 0; k < 2; k++) {
-          var sd = sides[h][k];
-          if (sd.fixed) { ends.push(sd.fixed); arms.push(null); continue; }
-          var r = rotateBy(sd.local, sE[sd.body], cE[sd.body]);
-          arms.push(r);
-          ends.push({ x: xE[sd.body] + r.x, y: yE[sd.body] + r.y });
-        }
-        rE[h] = arms;
-        g[h] = { x: ends[1].x - ends[0].x, y: ends[1].y - ends[0].y };
-      }
-      for (i = 0; i < N * N; i++) J[i] = 0;
-      for (h = 0; h < H; h++) {
-        rhs[2 * h] = -g[h].x / dt; rhs[2 * h + 1] = -g[h].y / dt;
-        for (k = 0; k < H; k++) {
-          for (var ph = 0; ph < 2; ph++) {
-            var sh = sides[h][ph];
-            if (sh.fixed) continue;
-            for (var pk = 0; pk < 2; pk++) {
-              var sk = sides[k][pk];
-              if (sk.fixed || sk.body !== sh.body) continue;
-              var b = bodies[sh.body], sg = sh.sign * sk.sign, rn = rE[h][ph], r0 = sk.r0;
-              J[(2 * h) * N + 2 * k] += sg * (b.invMass + b.invInertia * rn.y * r0.y);
-              J[(2 * h) * N + 2 * k + 1] += sg * (-b.invInertia * rn.y * r0.x);
-              J[(2 * h + 1) * N + 2 * k] += sg * (-b.invInertia * rn.x * r0.y);
-              J[(2 * h + 1) * N + 2 * k + 1] += sg * (b.invMass + b.invInertia * rn.x * r0.x);
-            }
+    return sides.length ? { sides: sides, moved: moved } : null;
+  }
+
+  // The hinged bodies Adaptive Substeps take: all of them, outside Planet Mode, with no spring on any.
+  function hingeSubsteps(scene) {
+    var hinged = scene.mutualGravity ? null : hingeSides(scene);
+    if (!hinged) return null;
+    var sprung = sceneSprings(scene).some(function (sp) { return hinged.moved.indexOf(sp.bodyA) !== -1 || hinged.moved.indexOf(sp.bodyB) !== -1; });
+    return sprung ? null : hinged;
+  }
+
+  // Each side's arm with its body at the angle whose sine and cosine are sn[body], cs[body]; null for a fixed side.
+  function hingeArms(sides, sn, cs) {
+    return sides.map(function (pair) {
+      return pair.map(function (sd) { return sd.fixed ? null : rotateBy(sd.local, sn[sd.body], cs[sd.body]); });
+    });
+  }
+
+  // Every hinge's impulse at once, rhs in and impulses out. Hinge k's impulse, through its arm r0, moves hinge h's
+  // gap through its arm rn on each body they share: a dense 2H x 2H system, eliminated without pivoting in the
+  // order the GLSL unrolls. `lin` scales what an impulse adds to a body's velocity, its spin not.
+  function solveHinges(sides, bodies, rn, r0, rhs, lin) {
+    var H = sides.length, N = 2 * H, J = new Array(N * N), h, k, i, j;
+    for (i = 0; i < N * N; i++) J[i] = 0;
+    for (h = 0; h < H; h++) {
+      for (k = 0; k < H; k++) {
+        for (var ph = 0; ph < 2; ph++) {
+          var sh = sides[h][ph];
+          if (sh.fixed) continue;
+          for (var pk = 0; pk < 2; pk++) {
+            var sk = sides[k][pk];
+            if (sk.fixed || sk.body !== sh.body) continue;
+            var b = bodies[sh.body], sg = sh.sign * sk.sign, n = rn[h][ph], o = r0[k][pk];
+            J[(2 * h) * N + 2 * k] += sg * (b.invMass * lin + b.invInertia * n.y * o.y);
+            J[(2 * h) * N + 2 * k + 1] += sg * (-b.invInertia * n.y * o.x);
+            J[(2 * h + 1) * N + 2 * k] += sg * (-b.invInertia * n.x * o.y);
+            J[(2 * h + 1) * N + 2 * k + 1] += sg * (b.invMass * lin + b.invInertia * n.x * o.x);
           }
         }
       }
-      for (i = 0; i < N; i++) {
-        for (var j = i + 1; j < N; j++) {
-          var f = J[j * N + i] / J[i * N + i];
-          for (k = i + 1; k < N; k++) J[j * N + k] -= f * J[i * N + k];
-          rhs[j] -= f * rhs[i];
-        }
-      }
-      for (i = N - 1; i >= 0; i--) {
-        var sum = rhs[i];
-        for (j = i + 1; j < N; j++) sum -= J[i * N + j] * rhs[j];
-        rhs[i] = sum / J[i * N + i];
-      }
-      for (h = 0; h < H; h++) {
-        var Px = rhs[2 * h], Py = rhs[2 * h + 1];
-        for (k = 0; k < 2; k++) {
-          var sp = sides[h][k];
-          if (sp.fixed) continue;
-          var bb = bodies[sp.body], d = dv[sp.body];
-          d.x += sp.sign * Px * bb.invMass; d.y += sp.sign * Py * bb.invMass;
-          d.w += sp.sign * bb.invInertia * (sp.r0.x * Py - sp.r0.y * Px);
-        }
+    }
+    for (i = 0; i < N; i++) {
+      for (j = i + 1; j < N; j++) {
+        var f = J[j * N + i] / J[i * N + i];
+        for (k = i + 1; k < N; k++) J[j * N + k] -= f * J[i * N + k];
+        rhs[j] -= f * rhs[i];
       }
     }
-    for (i = 0; i < n; i++) if (dv[i]) vFull[i] = { x: vFull[i].x + dv[i].x, y: vFull[i].y + dv[i].y };
+    for (i = N - 1; i >= 0; i--) {
+      var sum = rhs[i];
+      for (j = i + 1; j < N; j++) sum -= J[i * N + j] * rhs[j];
+      rhs[i] = sum / J[i * N + i];
+    }
+    return rhs;
+  }
+
+  // Adds to dv ({x, y, w} per moved body) what the impulses P, through the arms r0, give each body.
+  function gatherHingeImpulses(sides, bodies, r0, P, dv, lin) {
+    sides.forEach(function (pair, h) {
+      var Px = P[2 * h], Py = P[2 * h + 1];
+      pair.forEach(function (sd, k) {
+        if (sd.fixed) return;
+        var b = bodies[sd.body], d = dv[sd.body], o = r0[h][k];
+        d.x += sd.sign * Px * b.invMass * lin; d.y += sd.sign * Py * b.invMass * lin;
+        d.w += sd.sign * b.invInertia * (o.x * Py - o.y * Px);
+      });
+    });
+  }
+
+  function addHingeImpulses(hinged, dv, v, w) {
+    hinged.moved.forEach(function (m) {
+      v[m] = { x: v[m].x + dv[m].x, y: v[m].y + dv[m].y };
+      w[m] += dv[m].w;
+    });
+  }
+
+  // RATTLE's position half. One impulse per hinge, through the arms at `poses`, sized so the two anchors meet
+  // after the move x += (v + dv) h, angle += (w + dw) h. The gap is nonlinear in the impulse (the arms turn), so
+  // Newton on every hinge at once. Returns {x, y, w} per moved body, or null when one turns too far in h.
+  // A substep's leg passes `trig`, each body's sine and cosine at `poses`, and gets them back for the end pose.
+  // Must agree with generateStepOnceGLSL's shake block.
+  function hingeImpulses(hinged, bodies, poses, v, w, h, trig, lin) {
+    var sides = hinged.sides, moved = hinged.moved, dv = [], sn = [], cs = [], last = [], i, it;
+    for (i = 0; i < moved.length; i++) if (Math.abs(w[moved[i]]) * Math.abs(h) > HINGE_SHAKE_SPIN_LIMIT) return null;
+    moved.forEach(function (m) {
+      dv[m] = { x: 0, y: 0, w: 0 };
+      sn[m] = trig ? trig.sn[m] : Math.sin(poses[m].angle);
+      cs[m] = trig ? trig.cs[m] : Math.cos(poses[m].angle);
+    });
+    var r0 = hingeArms(sides, sn, cs), xE = [], yE = [], sE = [], cE = [];
+    var iterations = trig ? HINGE_SUBSTEP_ITERATIONS : hingeShakeIterations(sides.length);
+    for (it = 0; it < iterations; it++) {
+      moved.forEach(function (m) {
+        last[m] = dv[m].w;
+        var aE = poses[m].angle + (w[m] + dv[m].w) * h;
+        sE[m] = Math.sin(aE); cE[m] = Math.cos(aE);
+        xE[m] = poses[m].x + (v[m].x + dv[m].x) * h;
+        yE[m] = poses[m].y + (v[m].y + dv[m].y) * h;
+      });
+      var rE = hingeArms(sides, sE, cE), rhs = [];
+      sides.forEach(function (pair, hi) {
+        var ends = pair.map(function (sd, k) { return sd.fixed || { x: xE[sd.body] + rE[hi][k].x, y: yE[sd.body] + rE[hi][k].y }; });
+        rhs.push(-(ends[1].x - ends[0].x) / h, -(ends[1].y - ends[0].y) / h);
+      });
+      gatherHingeImpulses(sides, bodies, r0, solveHinges(sides, bodies, rE, r0, rhs, lin), dv, lin);
+    }
+    // The last pass's sine and cosine, turned on by the little its impulse added.
+    if (trig) moved.forEach(function (m) {
+      var d = (dv[m].w - last[m]) * h, d2 = d * d, s = d * (1 - d2 / 6), c = 1 - d2 / 2 + d2 * d2 / 24;
+      trig.sn[m] = sE[m] * c + cE[m] * s;
+      trig.cs[m] = cE[m] * c - sE[m] * s;
+    });
+    return dv;
+  }
+
+  // RATTLE's velocity half: the impulses that leave each hinge's two anchors moving together, through the arms
+  // at the pose whose sines and cosines are in `trig`.
+  function hingeVelocityImpulses(hinged, bodies, trig, v, w, lin) {
+    var sides = hinged.sides, dv = [], rhs = [];
+    hinged.moved.forEach(function (m) { dv[m] = { x: 0, y: 0, w: 0 }; });
+    var r = hingeArms(sides, trig.sn, trig.cs);
+    sides.forEach(function (pair, h) {
+      var at = pair.map(function (sd, k) {
+        return sd.fixed ? { x: 0, y: 0 } : { x: v[sd.body].x - w[sd.body] * r[h][k].y, y: v[sd.body].y + w[sd.body] * r[h][k].x };
+      });
+      rhs.push(-(at[1].x - at[0].x), -(at[1].y - at[0].y));
+    });
+    gatherHingeImpulses(sides, bodies, r, solveHinges(sides, bodies, r, r, rhs, lin), dv, lin);
+    return dv;
+  }
+
+  // What a hinge impulse adds to the spin its body moves at this step: after substeps, the turn they made.
+  function hingeTurn(sh) { return !sh ? 0 : sh.turn === undefined ? sh.w : sh.turn; }
+
+  // The plain step's hinge impulses, at its start pose for its whole move, with dv already in vFull. null when
+  // the scene has nothing to move or a hinged body turns too fast this step (the projection then closes the joints).
+  function shakeHinges(scene, bodies, vFull, alpha, swing, dt) {
+    var hinged = hingeSides(scene);
+    if (!hinged) return null;
+    var w0 = [];
+    hinged.moved.forEach(function (m) { w0[m] = springSpin(bodies[m].w, alpha[m], swing[m], dt); });
+    var dv = hingeImpulses(hinged, bodies, bodies, vFull, w0, dt, null, 1);
+    if (dv) hinged.moved.forEach(function (m) { vFull[m] = { x: vFull[m].x + dv[m].x, y: vFull[m].y + dv[m].y }; });
     return dv;
   }
 
@@ -1978,15 +2093,16 @@
       u[i] = { x: bodies[i].vx, y: bodies[i].vy };
       vFull[i] = advanceVelocity(u[i].x, u[i].y, dt, acc[i].x, acc[i].y, maxSpeed, friction);
     }
-    var substeps = adaptiveSubstepsOn(scene) ? adaptiveSubstepCount(scene, dt) : 1;
-    if (substeps > 1) adaptiveSubsteps(scene, substeps, acc, u, vFull, dt, maxSpeed, friction);
-    var shake = scene.hinges.length ? shakeHinges(scene, bodies, vFull, alpha, swing, dt) : null;
+    var substepsOn = adaptiveSubstepsOn(scene), substeps = substepsOn ? adaptiveSubstepCount(scene, dt) : 1;
+    var hinged = substepsOn ? hingeSubsteps(scene) : null;
+    var shake = substeps > 1 || hinged ? adaptiveSubsteps(scene, substeps, acc, u, vFull, dt, maxSpeed, friction, hinged) : null;
+    if (!shake && scene.hinges.length) shake = shakeHinges(scene, bodies, vFull, alpha, swing, dt);
 
     // Probes move and turn as leg 1 will: at vFull, and at the whole step's spin with any hinge impulse.
     var probes = new Array(bodies.length);
     for (i = 0; i < bodies.length; i++) {
       if (bodies[i].isAnchored) { probes[i] = bodies[i]; continue; }
-      var spin = springSpin(bodies[i].w, alpha[i], swing[i], dt) + (shake && shake[i] ? shake[i].w : 0);
+      var spin = springSpin(bodies[i].w, alpha[i], swing[i], dt) + hingeTurn(shake && shake[i]);
       probes[i] = Object.assign({}, bodies[i], { vx: vFull[i].x, vy: vFull[i].y, w: spin });
     }
 
@@ -2079,7 +2195,7 @@
       // Angular twin: turn at the whole step's spin, keep only the torque acted by tHit. A hinge impulse
       // (already in vFull) joins the spin and the velocity here.
       var sh = shake && shake[i], dw = sh ? sh.w : 0;
-      b1.angle += (springSpin(b1.w, alpha[i], swing[i], dt) + dw) * th;
+      b1.angle += (springSpin(b1.w, alpha[i], swing[i], dt) + hingeTurn(sh)) * th;
       b1.w = springSpin(b1.w, alpha[i], swing[i], th) + dw;
       var vPre = advanceVelocity(u[i].x, u[i].y, bodyTKick[i], acc[i].x, acc[i].y, maxSpeed, friction);
       b1.vx = vPre.x + (sh ? sh.x : 0); b1.vy = vPre.y + (sh ? sh.y : 0);
@@ -2464,6 +2580,7 @@
     SPRING_SUBSTEP_FLOOR: SPRING_SUBSTEP_FLOOR,
     adaptiveSubstepsOn: adaptiveSubstepsOn,
     adaptiveSubstepCount: adaptiveSubstepCount,
+    hingeSubsteps: hingeSubsteps,
     runBounceCounts: runBounceCounts,
     runBounceEvents: runBounceEvents,
     bounceCountsFromTrajectory: bounceCountsFromTrajectory,
@@ -2504,6 +2621,7 @@
     hingeConnects: hingeConnects,
     hasCollidablePairs: hasCollidablePairs,
     hingeShakeIterations: hingeShakeIterations,
+    HINGE_SUBSTEP_ITERATIONS: HINGE_SUBSTEP_ITERATIONS,
     HINGE_SHAKE_SPIN_LIMIT: HINGE_SHAKE_SPIN_LIMIT,
     SPRING_CORE: SPRING_CORE,
     springForceFactor: springForceFactor,

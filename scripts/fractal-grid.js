@@ -873,7 +873,7 @@
     var stepOnceSource = PhysicsGPU.generateStepOnceGLSL(initial.n, initial.consts, initial.pairs, initial.hingeAnchors, frame, precision, sceneToCompile.mutualGravity, PhysicsEngine.collisionsEnabled(sceneToCompile), initial.springs,
       { contactBody: isBounces ? sceneToCompile.output.body : null, touchBody: goalOrder ? outputBodies[0] : null,
         warpBody: (isWarps || isTotalRotation || goalWarps) && hasPortals ? outputBodies[0] : null, warpFrom: goalWarps,
-        adaptiveSubsteps: PhysicsEngine.adaptiveSubstepsOn(sceneToCompile) });
+        adaptiveSubsteps: PhysicsEngine.adaptiveSubstepsOn(sceneToCompile), friction: frictionUniform || PhysicsEngine.frictionRate(sceneToCompile) > 0 });
     var stepOnceCall = "stepOnce(" + PhysicsGPU.stepOnceCallArgs(initial.n, initial.hingeAnchors, precision, initial.springs) + ");";
 
     // "Stop on wrap": each pixel freezes the first step ANY watched body would cross

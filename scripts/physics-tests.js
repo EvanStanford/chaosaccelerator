@@ -3594,6 +3594,145 @@
     }
   );
 
+  // A pendulum of `count` 140px rods hanging from a pin at the origin, the first two at th1 and th2.
+  function pendulumScene(count, on, th1, th2, extra) {
+    var L = 140, angles = [th1, th2, 0.3], bodies = [], hinges = [], x = 0, y = 0;
+    for (var i = 0; i < count; i++) {
+      bodies.push(PhysicsEngine.createLine(x + Math.cos(angles[i]) * L / 2, y + Math.sin(angles[i]) * L / 2, L, angles[i], false));
+      hinges.push(i === 0 ? { bodyA: null, bodyB: 0, localAnchorA: { x: 0, y: 0 }, localAnchorB: { x: -L / 2, y: 0 } }
+        : { bodyA: i - 1, bodyB: i, localAnchorA: { x: L / 2, y: 0 }, localAnchorB: { x: -L / 2, y: 0 } });
+      x += Math.cos(angles[i]) * L;
+      y += Math.sin(angles[i]) * L;
+    }
+    var scene = { bodies: bodies, hinges: hinges, springs: [], frameWidth: 2000, frameHeight: 2000, edgeMode: "infinite",
+      mutualGravity: false, collisionsEnabled: false, adaptiveSubsteps: on };
+    Object.keys(extra || {}).forEach(function (k) { scene[k] = extra[k]; });
+    return scene;
+  }
+  function lastBodyApart(a, b) {
+    var k = a.bodies.length - 1;
+    return Math.hypot(a.bodies[k].x - b.bodies[k].x, a.bodies[k].y - b.bodies[k].y);
+  }
+  function hingeGap(scene) {
+    return Math.max.apply(null, scene.hinges.map(function (h) {
+      var b = PhysicsEngine.getHingeWorldPoint(h, scene.bodies), a = h.localAnchorA;
+      if (h.bodyA !== null) {
+        var body = scene.bodies[h.bodyA], r = PhysicsEngine.rotateVec(h.localAnchorA, body.angle);
+        a = { x: body.x + r.x, y: body.y + r.y };
+      }
+      return Math.hypot(b.x - a.x, b.y - a.y);
+    }));
+  }
+
+  addTest(
+    "Adaptive Substeps: a double pendulum comes closer to a much finer step with each count",
+    "a hinged body's swing is one hinge impulse and one move per step, so a fast pendulum leaves its true path. With the slider on the hinged bodies take the substeps too (PhysicsEngine.hingeSubsteps), a hinge impulse before every move",
+    function () {
+      var worst = { 0: 0, 16: 0, 32: 0, 128: 0 }, gap = 0;
+      [[0.1, 0.2], [1.2, 2.0], [2.6, -1.0]].forEach(function (start) {
+        // The reference: an eighth of the step at the top count, starting half a step on as the engine reads a start velocity.
+        var ref = pendulumScene(2, 256, start[0], start[1]);
+        ref.bodies.forEach(function (b) { b.vy += PhysicsEngine.GRAVITY * (DT / 2 - DT / 16); });
+        var runs = Object.keys(worst).map(function (n) { return pendulumScene(2, Number(n), start[0], start[1]); });
+        for (var i = 0; i < 600; i++) {
+          for (var k = 0; k < 8; k++) PhysicsEngine.step(ref, DT / 8);
+          runs.forEach(function (run) { PhysicsEngine.step(run, DT); });
+        }
+        runs.forEach(function (run) {
+          worst[run.adaptiveSubsteps] = Math.max(worst[run.adaptiveSubsteps], lastBodyApart(run, ref));
+          if (run.adaptiveSubsteps) gap = Math.max(gap, hingeGap(run));
+        });
+      });
+      return {
+        pass: worst[32] < worst[16] / 3 && worst[128] < worst[32] / 50 && worst[128] < 1e-3 && worst[0] > 1000 * worst[32] && gap < 1e-9,
+        detail: "after 600 steps, 3 starts, worst off the finer step: " + worst[0].toFixed(0) + "px with the slider off, " +
+          [16, 32, 128].map(function (n) { return worst[n].toExponential(1) + "px at " + n; }).join(", ") + "; joints apart by at most " + gap.toExponential(1) + "px",
+      };
+    }
+  );
+
+  addTest(
+    "Adaptive Substeps: friction on a pendulum converges too",
+    "friction slows a body's velocity and not its spin, which a hinge then has to share out. A plain damped kick made the hinged substeps no better with a higher count; PhysicsEngine.hingedKick's two halves mirror each other, each followed by the hinges' own impulses",
+    function () {
+      var ends = [16, 32, 64, 128].map(function (n) {
+        var s = pendulumScene(2, n, 2.6, -1.0, { friction: 0.2 });
+        for (var i = 0; i < 300; i++) PhysicsEngine.step(s, DT);
+        return s;
+      });
+      var d = [lastBodyApart(ends[0], ends[1]), lastBodyApart(ends[1], ends[2]), lastBodyApart(ends[2], ends[3])];
+      // Where a plain run at a 256th of the step ends up, from the same start velocity half a step on.
+      var fine = pendulumScene(2, 0, 2.6, -1.0, { friction: 0.2 });
+      fine.bodies.forEach(function (b) { b.vy += PhysicsEngine.GRAVITY * (DT / 2 - DT / 512); });
+      for (var k = 0; k < 300 * 256; k++) PhysicsEngine.step(fine, DT / 256);
+      var off = lastBodyApart(ends[3], fine);
+      return {
+        pass: d[1] < d[0] / 4 && d[2] < d[1] / 4 && d[2] < 1e-3 && off < 0.01,
+        detail: "20% friction, 300 steps: the far rod moves " + d.map(function (x) { return x.toExponential(1); }).join(", ") +
+          "px from 16 to 32, 32 to 64 and 64 to 128, and ends " + off.toExponential(1) + "px from a plain run at a 256th of the step",
+      };
+    }
+  );
+
+  addTest(
+    "Adaptive Substeps: hinged bodies agree between the JS engine and the GPU compiler",
+    "the hinged substeps, their friction and the fall back to a plain step when a body turns too far in a leg are hand-synced in physics-engine.js and both spellings of generateStepOnceGLSL",
+    function () {
+      var post = pendulumScene(2, 8, 1.2, 2.0, { collisionsEnabled: true });
+      post.bodies.push(PhysicsEngine.createCircle(60, 250, 30, true));
+      var rim = pendulumScene(1, 16, 0.3, 0);
+      rim.bodies[0].x += 50;
+      rim.bodies.push(PhysicsEngine.createCircle(0, 0, 50, true));
+      rim.hinges[0] = { bodyA: 1, bodyB: 0, localAnchorA: { x: 50, y: 0 }, localAnchorB: { x: -70, y: 0 } };
+      var spun = pendulumScene(1, 8, 1.0, 0);
+      spun.bodies[0].w = 600;
+      var scenes = [pendulumScene(2, 8, 2.6, -1.0), pendulumScene(2, 16, 2.6, -1.0), pendulumScene(2, 16, 2.6, -1.0, { friction: 0.2 }), post, rim, spun];
+      // A GPU too slow for a count lowers it, and then the two are not running the same thing.
+      var lowered = 0;
+      PhysicsGPU.setSubstepLimitHook(function () { lowered++; });
+      var worstDf = 0, worstF32 = 0;
+      scenes.forEach(function (scene) {
+        var cpu = PhysicsEngine.runTrajectory(scene, 200, DT);
+        worstDf = Math.max(worstDf, maxTrajectoryError(cpu, PhysicsGPU.runSceneOnGPU(scene, 200, "df"), 200));
+        worstF32 = Math.max(worstF32, maxTrajectoryError(cpu, PhysicsGPU.runSceneOnGPU(scene, 200, "f32"), 100));
+      });
+      PhysicsGPU.setSubstepLimitHook(null);
+      return {
+        pass: lowered > 0 || (worstDf < 1e-3 && worstF32 < 0.5),
+        detail: lowered ? "not compared: this GPU lowered the count " + lowered + " times"
+          : "6 scenes at 8 and 16 (two rods, with friction, hitting a post, on an anchored rim, spinning past the limit): df " + worstDf.toExponential(1) +
+            "px over 200 steps, f32 " + worstF32.toExponential(1) + "px over the first 100",
+      };
+    }
+  );
+
+  addTest(
+    "Adaptive Substeps: which hinged scenes take them, and the slider off changes nothing",
+    "hinged bodies in Planet Mode or on a spring keep their plain steps, so those scenes must not report the slider as useful for their hinges",
+    function () {
+      var plain = pendulumScene(2, 32, 1.2, 2.0);
+      var planet = pendulumScene(1, 32, 1.2, 0, { mutualGravity: true });
+      var sprung = pendulumScene(1, 32, 1.2, 0);
+      sprung.bodies.push(PhysicsEngine.createCircle(300, 0, 25, false));
+      sprung.springs = [{ bodyA: 0, bodyB: 1, localAnchorA: { x: 70, y: 0 }, localAnchorB: { x: 0, y: 0 }, stiffness: 40000, restLength: 150 }];
+      var fixed = pendulumScene(1, 32, 1.2, 0);
+      fixed.bodies[0].isAnchored = true;
+      PhysicsEngine.computeMass(fixed.bodies[0]);
+      var takes = [plain, planet, sprung, fixed].map(function (s) { return !!PhysicsEngine.hingeSubsteps(s); });
+      var applies = [plain, planet, sprung, fixed].map(function (s) { return PhysicsEngine.substepsApply(s); });
+      // With the slider at 0 a hinged scene must step as it did before hinges took substeps.
+      var a = pendulumScene(3, 0, 1.2, 2.0, { collisionsEnabled: true }), b = pendulumScene(3, 0, 1.2, 2.0, { collisionsEnabled: true });
+      delete b.adaptiveSubsteps;
+      for (var i = 0; i < 300; i++) { PhysicsEngine.step(a, DT); PhysicsEngine.step(b, DT); }
+      var same = a.bodies.every(function (body, k) { return body.x === b.bodies[k].x && body.y === b.bodies[k].y && body.angle === b.bodies[k].angle; });
+      return {
+        pass: takes.join() === "true,false,false,false" && applies.join() === "true,true,true,false" && same,
+        detail: "hinged bodies take substeps: pendulum " + takes[0] + ", in Planet Mode " + takes[1] + ", on a spring " + takes[2] + ", anchored " + takes[3] +
+          "; the slider applies: " + applies.join(", ") + "; a triple pendulum at 0 and with no setting end " + (same ? "on the same bits" : "apart"),
+      };
+    }
+  );
+
   // A ball dropped onto an anchored planet of its own size, hitting at ~1500px/s into a ~19,600px/s^2 pull.
   function planetBounceScene(dy) {
     var b = PhysicsEngine.createCircle(734.3, -64 + dy, 45, false), p = PhysicsEngine.createCircle(690.2, 551.7, 45, true);
@@ -7777,7 +7916,7 @@
     function (done) {
       var frame = document.createElement("iframe");
       frame.style.cssText = "position:fixed;right:0;bottom:0;width:320px;height:240px;border:0;opacity:0.01;pointer-events:none";
-      frame.src = "chaos.html?v=m338#map/v:1.0,body:ci:-190.6933:87.7317:0:45:100.7666:178.127;" +
+      frame.src = "chaos.html?v=m339#map/v:1.0,body:ci:-190.6933:87.7317:0:45:100.7666:178.127;" +
         "ci:-26.39:-225.5231:0:45:-216.1915:-1.1083;ci:137.8631:88.2791:0:45:118.4853:-174.5924;ci:-28.7845:-24.259:0:5," +
         "xinp:3.vx,yinp:3.vy,outp:0.3.dist,edge:infi,mgrv:t,coll:f,asub:t,frmw:1487,frmh:1080,zoom:6.9";
       // Substeps are the tab's own choice, never a link's.
