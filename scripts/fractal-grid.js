@@ -6558,7 +6558,7 @@
   }
 
   // One fixed camera from the authored scene, so hover points are comparable and a big swing moves off-canvas instead of re-fitting.
-  function fitScene(width, height) {
+  function fitScene(width, height, zoomOut) {
     var minX, maxX, minY, maxY;
     if (scene.frameWidth && scene.frameHeight) {
       // A locked frame is a real wrap boundary: fit it so a wrap shows as a body reappearing on the far edge.
@@ -6574,7 +6574,7 @@
       });
     }
     var w = Math.max(1, maxX - minX), h = Math.max(1, maxY - minY);
-    var scale = 0.85 * Math.min(width / w, height / h);
+    var scale = 0.85 * Math.min(width / w, height / h) / (zoomOut || 1);
     return {
       scale: scale,
       offsetX: width / 2 - scale * (minX + maxX) / 2,
@@ -6609,6 +6609,8 @@
   // Arrows for Input/Output bodies that left the frame: the twin of physics-ui.js's (shared
   // offscreenPointer). One arrow per BODY, not per mapping.
   var OFFSCREEN_ARROW_MAX_FRACTION = 0.12;
+  // While a movie frame draws, the part of the scene it shows {x, y, width, height}; arrows point out of that instead.
+  var arrowView = null;
 
   function drawOffscreenMappingArrows(row, colorOverride) {
     var mapped = {};
@@ -6617,10 +6619,11 @@
     });
     var maxLength = OFFSCREEN_ARROW_MAX_FRACTION * Math.min(scene.frameWidth || 0, scene.frameHeight || 0);
     Object.keys(mapped).forEach(function (key) {
-      var at = row[key];
-      var pointer = PhysicsHingeGeometry.offscreenPointer(
-        at.x, at.y, scene.frameWidth, scene.frameHeight, maxLength);
+      var at = row[key], view = arrowView || { x: 0, y: 0, width: scene.frameWidth, height: scene.frameHeight };
+      var pointer = PhysicsHingeGeometry.offscreenPointer(at.x - view.x, at.y - view.y, view.width, view.height, maxLength);
       if (!pointer) return;
+      pointer.tipX += view.x;
+      pointer.tipY += view.y;
       var pal = ColorBlind.palette(), anchored = scene.bodies[key].isAnchored, override = anchored ? null : colorOverride;
       var color = override ? override.fill : (anchored ? pal.anchoredStroke : pal.bodyStroke);
       drawHoverOffscreenArrow(pointer, color, override ? override.stroke : null);
@@ -6680,23 +6683,41 @@
   function drawHoverBody(spec, row, colorOverride) {
     var pal = ColorBlind.palette();
     var fill = colorOverride ? colorOverride.fill : (spec.isAnchored ? pal.anchoredFill : pal.bodyFill);
+    var outline = builderLook ? (spec.isAnchored ? pal.anchoredStroke : pal.bodyStroke) : null;
     if (spec.type === "circle") {
+      // Display floor only; the simulation used the real radius. A line's `half` is half-LENGTH, left alone.
+      var r = Math.max(row.half, MIN_DISPLAY_RADIUS);
       hoverCtx.fillStyle = fill;
       hoverCtx.beginPath();
-      // Display floor only; the simulation used the real radius. A line's `half` is half-LENGTH, left alone.
-      hoverCtx.arc(row.x, row.y, Math.max(row.half, MIN_DISPLAY_RADIUS), 0, Math.PI * 2);
+      hoverCtx.arc(row.x, row.y, r, 0, Math.PI * 2);
       hoverCtx.fill();
+      if (outline) {
+        hoverCtx.strokeStyle = outline;
+        hoverCtx.lineWidth = BUILDER_OUTLINE;
+        hoverCtx.stroke();
+        hoverCtx.beginPath();
+        hoverCtx.moveTo(row.x, row.y);
+        hoverCtx.lineTo(row.x + Math.cos(row.angle) * r, row.y + Math.sin(row.angle) * r);
+        hoverCtx.strokeStyle = "rgba(255,255,255,0.35)";
+        hoverCtx.lineWidth = BUILDER_OUTLINE * 0.75;
+        hoverCtx.stroke();
+      }
     } else if (spec.type === "portal") {
       drawHoverPortal(spec, row, colorOverride);
     } else {
       var hx = Math.cos(row.angle) * row.half;
       var hy = Math.sin(row.angle) * row.half;
       hoverCtx.lineCap = "round";
-      hoverCtx.strokeStyle = fill;
-      hoverCtx.lineWidth = PhysicsEngine.LINE_THICKNESS;
       hoverCtx.beginPath();
       hoverCtx.moveTo(row.x - hx, row.y - hy);
       hoverCtx.lineTo(row.x + hx, row.y + hy);
+      if (outline) {
+        hoverCtx.strokeStyle = outline;
+        hoverCtx.lineWidth = PhysicsEngine.LINE_THICKNESS + BUILDER_OUTLINE;
+        hoverCtx.stroke();
+      }
+      hoverCtx.strokeStyle = fill;
+      hoverCtx.lineWidth = PhysicsEngine.LINE_THICKNESS - (outline ? BUILDER_OUTLINE : 0);
       hoverCtx.stroke();
     }
   }
@@ -6711,21 +6732,35 @@
   }
 
   // `rows` is indexed by body. An anchor scales with a size-linked body: the row's half over the authored one.
+  // Where a body's local anchor is in `rows`; a null body means the anchor is a fixed point on the background.
+  function rowPoint(rows, bodyIndex, anchor) {
+    if (bodyIndex === null || bodyIndex === undefined) return anchor;
+    var row = rows[bodyIndex];
+    if (!row) return null;
+    var authoredHalf = PhysicsGPU.shapeHalf(scene.bodies, bodyIndex);
+    var ratio = authoredHalf > 0 ? row.half / authoredHalf : 1;
+    var isLine = scene.bodies[bodyIndex].type !== "circle";
+    var r = PhysicsEngine.rotateVec({ x: anchor.x * ratio, y: anchor.y * (isLine ? 1 : ratio) }, row.angle);
+    return { x: row.x + r.x, y: row.y + r.y };
+  }
+
   function drawHoverSprings(rows, colorOverride) {
     PhysicsEngine.sceneSprings(scene).forEach(function (sp) {
-      function end(bodyIndex, anchor) {
-        if (bodyIndex === null) return anchor; // a fixed point on the background
-        var row = rows[bodyIndex];
-        if (!row) return null;
-        var authoredHalf = PhysicsGPU.shapeHalf(scene.bodies, bodyIndex);
-        var ratio = authoredHalf > 0 ? row.half / authoredHalf : 1;
-        var isLine = scene.bodies[bodyIndex].type !== "circle";
-        var r = PhysicsEngine.rotateVec({ x: anchor.x * ratio, y: anchor.y * (isLine ? 1 : ratio) }, row.angle);
-        return { x: row.x + r.x, y: row.y + r.y };
-      }
-      var a = end(sp.bodyA, sp.localAnchorA), b = end(sp.bodyB, sp.localAnchorB);
+      var a = rowPoint(rows, sp.bodyA, sp.localAnchorA), b = rowPoint(rows, sp.bodyB, sp.localAnchorB);
       if (!a || !b) return;
-      PhysicsUI.drawSpringBetween(hoverCtx, a, b, sp.stiffness, sp.restLength, colorOverride ? colorOverride.fill : undefined);
+      // How far the spring runs inside a ball from the end at p toward q, so its straight stub reaches past the edge.
+      function inside(bodyIndex, p, q) {
+        if (bodyIndex === null || scene.bodies[bodyIndex].type !== "circle") return 0;
+        var row = rows[bodyIndex], r = Math.max(row.half, MIN_DISPLAY_RADIUS);
+        var len = Math.hypot(q.x - p.x, q.y - p.y);
+        if (!(len > 0)) return 0;
+        var ox = p.x - row.x, oy = p.y - row.y, along = (ox * (q.x - p.x) + oy * (q.y - p.y)) / len;
+        var room = along * along - (ox * ox + oy * oy - r * r);
+        return room > 0 ? Math.max(0, -along + Math.sqrt(room)) : 0;
+      }
+      var extra = { a: inside(sp.bodyA, a, b), b: inside(sp.bodyB, b, a) };
+      var color = movieSpringColor || (colorOverride ? colorOverride.fill : undefined);
+      PhysicsUI.drawSpringBetween(hoverCtx, a, b, sp.stiffness, sp.restLength, color, springWide, extra);
     });
   }
 
@@ -6777,16 +6812,27 @@
   // +1 or -1 for the end farthest from that hinge.
   function traceTailEnds() {
     var ends = {};
-    PhysicsEngine.outputBodyIndices(scene.output).forEach(function (i) {
-      var anchors = [];
-      scene.hinges.forEach(function (h) {
-        if (h.bodyB === i) anchors.push(h.localAnchorB);
-        else if (h.bodyA === i) anchors.push(h.localAnchorA);
-      });
-      var lone = scene.bodies[i].type === "line" && anchors.length === 1;
-      ends[i] = !lone ? 0 : anchors[0] && anchors[0].x > 0 ? -1 : 1;
-    });
+    PhysicsEngine.outputBodyIndices(scene.output).forEach(function (i) { ends[i] = lineFreeEnd(i); });
     return ends;
+  }
+  // +1 or -1 for the end of a line held by one hinge farthest from it; 0 for anything else.
+  function lineFreeEnd(i) {
+    var anchors = hingeAnchors(i);
+    var lone = scene.bodies[i].type === "line" && anchors.length === 1;
+    return !lone ? 0 : anchors[0] && anchors[0].x > 0 ? -1 : 1;
+  }
+  // Body i's anchor in each hinge that holds it.
+  function hingeAnchors(i) {
+    var anchors = [];
+    scene.hinges.forEach(function (h) {
+      if (h.bodyB === i) anchors.push(h.localAnchorB);
+      else if (h.bodyA === i) anchors.push(h.localAnchorA);
+    });
+    return anchors;
+  }
+  // A point `end` half-lengths along a body's axis from its center (0 is the center).
+  function alongBody(row, end) {
+    return { x: row.x + end * Math.cos(row.angle) * row.half, y: row.y + end * Math.sin(row.angle) * row.half };
   }
 
   // Tails build up on two cached layers, dark rings under the dots, so a frame only adds the steps new since the last.
@@ -6814,7 +6860,7 @@
       for (var s = from; s <= to; s++) {
         var row = rows[s][i];
         if (s === lastRow && stop && stop.bodyIndex === i) row = { x: stop.x, y: stop.y, angle: stop.angle, half: row.half };
-        var x = row.x + end * Math.cos(row.angle) * row.half, y = row.y + end * Math.sin(row.angle) * row.half;
+        var at = alongBody(row, end), x = at.x, y = at.y;
         // A dot on top of the last one adds nothing.
         if (Math.abs(x - prev.x) < r * 0.5 && Math.abs(y - prev.y) < r * 0.5) continue;
         path.moveTo(x + r, y);
@@ -6893,7 +6939,7 @@
     function drawLayer(layer) {
       topLast.forEach(function (run) {
         for (var i = 0; i < run.shown.length; i++) {
-          if (run.shown[i] && layers[i] === layer) drawHoverBody(scene.bodies[i], run.shown[i], scene.bodies[i].isAnchored ? null : run.bodyColors ? run.bodyColors[i] : run.color);
+          if (run.shown[i] && layers[i] === layer && !(movieHidden && movieHidden[i])) drawHoverBody(scene.bodies[i], run.shown[i], scene.bodies[i].isAnchored ? null : run.bodyColors ? run.bodyColors[i] : run.color);
         }
       });
     }
@@ -6915,48 +6961,166 @@
     drawRunsLayered(runs, true);
   }
 
-  // Movies of the Inspect tab with one run and at most this many moving bodies give each body its own color and a tail.
+  // Movies of the Inspect tab with at most this many sets of moving bodies draw tails; with one run each set also gets
+  // its own color. Bodies hinged to each other are one set.
   var MOVIE_BODY_COLORS_MAX = 5;
-  var MOVIE_TAIL_WIDTH = 1.25; // preview pixels, at the head
+  var MOVIE_TAIL_WIDTH = 0.75; // preview pixels
   var MOVIE_TAIL_CHUNKS = 24;
-  function movieBodyColors(groups) {
+  // Movies show this much more around the scene than the Inspect tab, with no frame outline. Sticky edges keep the
+  // tab's framing and outline.
+  var MOVIE_ZOOM_OUT = 1.2;
+  // Springs in movies are drawn this many times as wide; springWide is set while a movie frame draws.
+  var MOVIE_SPRING_WIDE = 3;
+  var springWide = 1;
+  // Closest Basin movies draw springs this grey; movieSpringColor is set while a movie frame draws.
+  var BASIN_MOVIE_GREY = "#3a3a3a";
+  var movieSpringColor = null;
+  // Movies of one run with one moving body draw bodies in the builder's colors and outlines, in scene units;
+  // builderLook is set while such a frame draws.
+  var BUILDER_OUTLINE = 2.5;
+  var builderLook = false;
+  function movieBodyColors(groups, anyRuns) {
     var runs = groups.reduce(function (n, group) { return n + group.points.length; }, 0);
     var moving = scene.bodies.map(function (body, i) { return i; }).filter(function (i) { return !scene.bodies[i].isAnchored; });
-    if (runs !== 1 || !moving.length || moving.length > MOVIE_BODY_COLORS_MAX) return null;
-    var colors = [];
-    moving.forEach(function (i, n) { colors[i] = lockedPointColor(n); });
+    var joined = scene.bodies.map(function (body, i) { return i; });
+    function root(i) { return joined[i] === i ? i : (joined[i] = root(joined[i])); }
+    scene.hinges.forEach(function (h) {
+      if (h.bodyA !== null && h.bodyA !== undefined) joined[root(h.bodyA)] = root(h.bodyB);
+    });
+    var sets = [];
+    moving.forEach(function (i) { if (sets.indexOf(root(i)) < 0) sets.push(root(i)); });
+    if ((runs !== 1 && !anyRuns) || !sets.length || sets.length > MOVIE_BODY_COLORS_MAX) return null;
+    // Closest Basin movies draw the first set dark grey with a lighter tail, and the rest from the purple on, clear of
+    // the basin colors.
+    var basin = isBasinOutput(), colors = [];
+    if (!basin && runs === 1 && moving.length === 1) {
+      var pal = ColorBlind.palette();
+      colors[moving[0]] = { fill: pal.bodyFill, stroke: pal.bodyStroke, builder: true };
+      return colors;
+    }
+    moving.forEach(function (i) {
+      var n = sets.indexOf(root(i));
+      colors[i] = basin && n === 0 ? { fill: "#262626", stroke: "#000000", tail: "#5e5e5e" } : lockedPointColor(basin ? n + 1 : n);
+    });
     return colors;
   }
+  // Each run's tails as {entry, colors}: the body colors with one run, else the run's own color.
+  function movieTailRuns(groups, bodyColors) {
+    var entries = [];
+    groups.forEach(function (group) { entries = entries.concat(group.points); });
+    if (bodyColors) return [{ entry: entries[0], colors: bodyColors }];
+    var moving = movieBodyColors(groups, true);
+    if (!moving) return null;
+    return entries.map(function (entry) {
+      return { entry: entry, colors: moving.map(function (c) { return c && entry.color; }) };
+    });
+  }
 
-  // Tails behind the moving bodies: everything since the start, up to a quarter of the run long.
-  // A smoothed curve through each step's center, tapering to nothing at the old end.
-  function drawMovieTails(entry, step, steps, colors) {
-    var span = (steps - 1) / 4;
+  // Closest Basin movies leave out anchored circles that mark a basin and fill each basin's region with its color.
+  var movieHidden = null;
+  function basinMarkers() {
+    var basins = PhysicsEngine.sceneBasins(scene);
+    return scene.bodies.map(function (b) {
+      return b.isAnchored && b.type === "circle" && basins.some(function (p) { return Math.hypot(p.x - b.x, p.y - b.y) < b.radius; });
+    });
+  }
+  // Each basin's Voronoi region as {color, poly}. Under Pac-Man Warp the basins are repeated one frame over
+  // each way, as closestBasin measures the short way round.
+  function basinCells() {
+    var basins = PhysicsEngine.sceneBasins(scene), w = scene.frameWidth, h = scene.frameHeight;
+    var wrap = PhysicsEngine.edgeModeOf(scene) === "wrap" && w > 0 && h > 0;
+    var points = [];
+    basins.forEach(function (b) {
+      for (var ox = wrap ? -1 : 0; ox <= (wrap ? 1 : 0); ox++) {
+        for (var oy = wrap ? -1 : 0; oy <= (wrap ? 1 : 0); oy++) points.push({ x: b.x + ox * w, y: b.y + oy * h, basin: b });
+      }
+    });
+    var reach = 10 * Math.max(w || 0, h || 0, 1);
+    points.forEach(function (p) { reach = Math.max(reach, 10 * Math.abs(p.x), 10 * Math.abs(p.y)); });
+    return points.map(function (p) {
+      var poly = [[-reach, -reach], [reach, -reach], [reach, reach], [-reach, reach]];
+      points.forEach(function (q) {
+        if (q === p) return;
+        // Keep the side of the bisector nearer p.
+        var nx = q.x - p.x, ny = q.y - p.y, c = (q.x * q.x + q.y * q.y - p.x * p.x - p.y * p.y) / 2;
+        var kept = [];
+        poly.forEach(function (v, i) {
+          var u = poly[(i + 1) % poly.length], dv = v[0] * nx + v[1] * ny - c, du = u[0] * nx + u[1] * ny - c;
+          if (dv <= 0) kept.push(v);
+          if ((dv < 0) !== (du < 0) && dv !== du) {
+            var t = dv / (dv - du);
+            kept.push([v[0] + t * (u[0] - v[0]), v[1] + t * (u[1] - v[1])]);
+          }
+        });
+        poly = kept;
+      });
+      var rgb = ColorBlind.basinRgb(p.basin.color, null, !ColorBlind.on() && lowSaturationEnabled);
+      return { color: ColorBlind.css(rgb), poly: poly };
+    });
+  }
+  // One path per color, so a basin's wrapped copies meet without seams.
+  function drawBasinCells(cells) {
+    var colors = [];
+    cells.forEach(function (cell) { if (colors.indexOf(cell.color) === -1) colors.push(cell.color); });
+    colors.forEach(function (color) {
+      hoverCtx.fillStyle = color;
+      hoverCtx.beginPath();
+      cells.forEach(function (cell) {
+        if (cell.color !== color || cell.poly.length < 3) return;
+        cell.poly.forEach(function (v, i) { if (i) hoverCtx.lineTo(v[0], v[1]); else hoverCtx.moveTo(v[0], v[1]); });
+        hoverCtx.closePath();
+      });
+      hoverCtx.fill();
+    });
+  }
+
+  // Movies draw each hinge as the builder's pin, wider than the line.
+  var MOVIE_HINGE_RADIUS = PhysicsEngine.LINE_THICKNESS * 0.825;
+  function drawMovieHinges(rows) {
+    scene.hinges.forEach(function (h) {
+      var p = rowPoint(rows, h.bodyB, h.localAnchorB);
+      if (p) PhysicsUI.drawHingePin(hoverCtx, p.x, p.y, MOVIE_HINGE_RADIUS);
+    });
+  }
+
+  // Tails behind the moving bodies: everything since the start, or with `fade` up to three eighths of the run long and
+  // tapering to nothing at the old end. A smoothed curve through each step's center (a line held by one hinge: its
+  // free end). A body held by two or more hinges has none.
+  function drawMovieTails(tails, step, steps, fade) {
     if (step <= 0) return;
-    var from = Math.max(0, step - span), last = entry.effectiveMaxStep - 1;
+    var span = fade ? (steps - 1) * 3 / 8 : steps;
+    var from = Math.max(0, step - span);
     var at = [from];
     for (var s = Math.ceil(from); s < step; s++) if (s > from) at.push(s);
     at.push(step);
     var size = span / MOVIE_TAIL_CHUNKS, chunks = [];
-    colors.forEach(function (color, i) {
-      if (!color) return;
-      // Pieces split where the body jumps (a portal or a wrapped edge).
-      var pieces = [[]];
-      at.forEach(function (t, k) {
-        var row = inspectedRowAt(entry, t);
-        if (k > 0 && Math.floor(at[k - 1]) < last && jumpsAfter(entry.trajectory, Math.floor(at[k - 1]), i)) pieces.push([]);
-        if (row && row[i]) pieces[pieces.length - 1].push({ x: row[i].x, y: row[i].y, t: t });
+    tails.forEach(function (tail, run) {
+      var entry = tail.entry, last = entry.effectiveMaxStep - 1, first = chunks.length;
+      tail.colors.forEach(function (color, i) {
+        if (!color || hingeAnchors(i).length > 1) return;
+        var end = lineFreeEnd(i);
+        // Pieces split where the body jumps (a portal or a wrapped edge).
+        var pieces = [[]];
+        at.forEach(function (t, k) {
+          var row = inspectedRowAt(entry, t);
+          if (k > 0 && Math.floor(at[k - 1]) < last && jumpsAfter(entry.trajectory, Math.floor(at[k - 1]), i)) pieces.push([]);
+          if (row && row[i]) {
+            var p = alongBody(row[i], end);
+            pieces[pieces.length - 1].push({ x: p.x, y: p.y, t: t });
+          }
+        });
+        pieces.forEach(function (points) { addTailChunks(chunks, points, i, color.tail || color.fill, size); });
       });
-      pieces.forEach(function (points) { addTailChunks(chunks, points, i, color.fill, size); });
+      for (var c = first; c < chunks.length; c++) chunks[c].run = run;
     });
     // Oldest first, so where tails cross the later visit is on top; chunks from the same stretch of time go to the
-    // lower body index. Chunk edges are fixed in time so the order holds from frame to frame.
-    chunks.sort(function (a, b) { return a.id - b.id || b.body - a.body; });
+    // first run, then the lower body index. Chunk edges are fixed in time so the order holds from frame to frame.
+    chunks.sort(function (a, b) { return a.id - b.id || b.run - a.run || b.body - a.body; });
     hoverCtx.save();
     hoverCtx.lineCap = "round";
     hoverCtx.lineJoin = "round";
     chunks.forEach(function (chunk) {
-      var width = MOVIE_TAIL_WIDTH * (chunk.newest - from) / (step - from) / hoverFit.scale;
+      var width = MOVIE_TAIL_WIDTH * (fade ? (chunk.newest - from) / (step - from) : 1) / hoverFit.scale;
       // A width of 0 is ignored by canvas, which would keep the last one.
       if (!(width > 0)) return;
       hoverCtx.strokeStyle = chunk.color;
@@ -10557,9 +10721,11 @@
     var link = "chaosplayback.html#" + ShareUrl.encode({
       page: ShareUrl.PAGE_MOVIE,
       scene: PhysicsCoords.toAuthoredJSON(shared.scene),
-      // Keyframes are the movie's views; how the map is drawn (mode, Color Zoom, Low Saturation) rides along.
-      view: { display: shared.view.display, lowSaturation: shared.view.lowSaturation, precision: shared.view.precision,
-        samplePrecision: shared.view.samplePrecision, movie: shared.view.movie },
+      // Keyframes are the movie's views; how the map is drawn (mode, Color Zoom, Low Saturation) rides along, and the
+      // Inspect points with the view they were locked in, for the player's overlay.
+      view: { center: shared.view.center, scale: shared.view.scale, zoom: shared.view.zoom, display: shared.view.display,
+        lowSaturation: shared.view.lowSaturation, precision: shared.view.precision, samplePrecision: shared.view.samplePrecision,
+        inspect: shared.view.inspect, movie: shared.view.movie },
     });
     // The address left behind must hold the card, or Back from the player loses the keyframes.
     if (global.AppShell && global.AppShell.syncAddress) global.AppShell.syncAddress();
@@ -11282,15 +11448,17 @@
 
   // The Inspect tab's locked points for a movie: a snapshot's, or this page's own once a link's are rebuilt (null
   // until then). draw() paints step `step` as the preview does, scaled up from its size, lines and all. look:
-  // { background: "plain" (the preview's), "grid" (the editor's over that) or "black" }.
+  // { background: "plain" (the preview's), "grid" (the editor's over that) or "black", trail }.
   global.FractalGrid.inspectTab = function (snapshot, look) {
     if (!snapshot && (pendingInspect || lockJob)) return null;
     var groups = snapshot ? unpackInspectGroups(snapshot.groups) : inspectedGroups;
-    var background = look && look.background;
+    var background = look && look.background, fade = !!look && look.trail === "fade";
     var fill = background === "black" ? "#000" : global.getComputedStyle(hoverCanvas.parentNode).backgroundColor;
     var steps = snapshot ? snapshot.steps : lockedClockCeiling(groups);
     var bodyColors = movieBodyColors(groups);
-    var onlyRun = bodyColors && groups.filter(function (group) { return group.points.length; })[0].points[0];
+    var noTrail = !!look && look.trail === "none", tails = noTrail ? null : movieTailRuns(groups, bodyColors);
+    var cells = isBasinOutput() ? basinCells() : null, hidden = cells ? basinMarkers() : null;
+    var sticky = PhysicsEngine.edgeModeOf(scene) === "sticky";
     return {
       points: groups.reduce(function (n, group) { return n + group.points.length; }, 0),
       aspect: scene.frameWidth && scene.frameHeight ? scene.frameWidth / scene.frameHeight : HOVER_VIEW_W / HOVER_VIEW_H,
@@ -11303,21 +11471,34 @@
         var k = width / HOVER_VIEW_W;
         var savedCtx = hoverCtx, savedFit = hoverFit, savedGroups = inspectedGroups;
         hoverCtx = ctx;
-        hoverFit = fitScene(width / k, height / k);
+        hoverFit = fitScene(width / k, height / k, sticky ? 1 : MOVIE_ZOOM_OUT);
         inspectedGroups = groups;
-        if (snapshot) traceTailsOverride = !!snapshot.tails;
+        if (snapshot || noTrail) traceTailsOverride = !noTrail && !!snapshot.tails;
+        movieHidden = hidden;
+        movieSpringColor = cells ? BASIN_MOVIE_GREY : null;
+        builderLook = !!bodyColors && bodyColors.some(function (c) { return c && c.builder; });
+        springWide = MOVIE_SPRING_WIDE;
+        arrowView = sticky ? null : { x: -hoverFit.offsetX / hoverFit.scale, y: -hoverFit.offsetY / hoverFit.scale,
+          width: width / k / hoverFit.scale, height: height / k / hoverFit.scale };
         try {
           ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.clearRect(0, 0, width, height);
           ctx.setTransform(k * hoverFit.scale, 0, 0, k * hoverFit.scale, k * hoverFit.offsetX, k * hoverFit.offsetY);
-          drawFrameBoundary();
+          if (sticky) drawFrameBoundary();
           drawTraceTails(step, null);
-          if (bodyColors) drawMovieTails(onlyRun, step, steps, bodyColors);
+          if (tails) drawMovieTails(tails, step, steps, fade);
           drawInspectedAtStep(step, bodyColors);
-          drawHoverBasins();
+          groups.forEach(function (group) {
+            group.points.forEach(function (entry) {
+              var rows = inspectedRowAt(entry, step);
+              if (rows) drawMovieHinges(rows);
+            });
+          });
+          if (!cells) drawHoverBasins();
           // The backdrop goes under the drawing.
           ctx.globalCompositeOperation = "destination-over";
-          if (background === "grid") {
+          if (cells) drawBasinCells(cells);
+          else if (background === "grid") {
             var x0 = -hoverFit.offsetX / hoverFit.scale, y0 = -hoverFit.offsetY / hoverFit.scale;
             PhysicsUI.drawGridOver(ctx, scene.frameWidth, scene.frameHeight, x0, y0, x0 + width / k / hoverFit.scale, y0 + height / k / hoverFit.scale);
           }
@@ -11331,6 +11512,11 @@
           hoverFit = savedFit;
           inspectedGroups = savedGroups;
           traceTailsOverride = null;
+          movieHidden = null;
+          movieSpringColor = null;
+          builderLook = false;
+          springWide = 1;
+          arrowView = null;
         }
       },
     };

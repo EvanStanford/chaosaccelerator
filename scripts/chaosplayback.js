@@ -61,7 +61,7 @@
   if (link.newerVersion) warn(ShareUrl.NEWER_VERSION_MESSAGE);
   var movie = link.view.movie;
   var movieSize = movie.size, antialias = movie.antialias;
-  // A movie of the map's Inspect tab plays its locked points once instead of flying through keyframes.
+  // A movie of the map's Inspect tab plays its locked points; keyframes at different steps time it.
   var ofInspect = movie.subject === "inspect";
   // One keyframe is one picture, saved as a JPEG.
   var isStill = !ofInspect && movie.keyframes.length === 1;
@@ -593,7 +593,8 @@
   }
 
   // ---- A movie of the Inspect tab ---- the map's saved trajectories if they are this link's, else the points rebuilt
-  // from the link (FractalGrid.inspectTab); played once at the tab's speed, then held on the last frame as the tab does.
+  // from the link (FractalGrid.inspectTab); timed by the keyframes, or with no step change between them played once
+  // at the tab's speed and held on the last frame as the tab does.
   var inspectSnapshot = null;
   function loadInspectSnapshot() {
     return MovieStore.loadInspect().then(function (saved) {
@@ -601,28 +602,34 @@
     }).catch(function () {});
   }
 
-  // The look (background, pace) is chosen here, so a snapshot is this link's whatever its look. A
+  // The look (background, pace, trail) is chosen here, so a snapshot is this link's whatever its look. A
   // new look replaces the address, landing mark kept, and the page films again.
   var backgroundField = $("background-field"), backgroundChoice = $("background-choice");
   var paceField = $("pace-field"), paceChoice = $("pace-choice");
-  function withoutLook(fragment) { return fragment.replace(/,(bkgd|fill|pace):[a-z0-9.]+/g, ""); }
+  var trailField = $("trail-field"), trailChoice = $("trail-choice");
+  function withoutLook(fragment) { return fragment.replace(/,(bkgd|fill|pace|trl):[a-z0-9.]+/g, ""); }
   backgroundChoice.value = movie.background;
   paceChoice.value = String(movie.pace);
+  trailChoice.value = movie.trail;
   function changeLook() {
     var fragment = withoutLook(address);
     if (backgroundChoice.value !== "grid") fragment += ",bkgd:" + backgroundChoice.value;
     if (paceChoice.value !== "1") fragment += ",pace:" + paceChoice.value.replace(/^0/, "");
+    if (trailChoice.value !== "whole") fragment += ",trl:" + trailChoice.value;
     history.replaceState(history.state, "", "#" + fragment);
     location.reload();
   }
   backgroundChoice.addEventListener("change", changeLook);
   paceChoice.addEventListener("change", changeLook);
+  trailChoice.addEventListener("change", changeLook);
 
   function beginInspectRender(grid) {
     renderStatus.textContent = "Filming the Inspect tab\u2026";
     renderSpinner.hidden = false;
     progressEl.hidden = renderDetail.hidden = renderActions.hidden = true;
-    var tab = grid.inspectTab(inspectSnapshot, { background: movie.background });
+    var keySteps = movie.keyframes.map(function (k) { return k.step; });
+    var keyed = Math.max.apply(null, keySteps) > Math.min.apply(null, keySteps);
+    var tab = grid.inspectTab(inspectSnapshot, { background: movie.background, trail: movie.trail });
     if (!tab) {
       // Still rebuilding the link's points.
       requestAnimationFrame(function () { beginInspectRender(grid); });
@@ -641,12 +648,20 @@
     copy.height = frameHeight = Math.max(16, 2 * Math.floor(h / 2));
     // Slowed, frames fall between simulation steps and the app places the bodies in between; at full pace each
     // frame is a step the simulation reached, as the tab shows it.
-    var rate = tab.stepsPerSecond * movie.pace;
-    var count = Math.ceil((tab.steps - 1) * FPS / rate) + 1 + Math.round(tab.endHoldSeconds * FPS);
-    frames = [];
-    for (var i = 0; i < count; i++) {
-      var step = i * rate / FPS;
-      frames.push({ step: Math.min(tab.steps - 1, movie.pace < 1 ? step : Math.floor(step)) });
+    if (keyed) {
+      // Keyframes at different steps set the timing, as they do for the map.
+      var defaultScale = grid.defaultScale();
+      frames = MoviePath.frames(movie.keyframes.map(function (k) {
+        return { center: k.center, scale: defaultScale / k.zoom, step: Math.min(k.step, tab.steps - 1), seconds: k.seconds };
+      }), movie.loop).map(function (f) { return { step: f.step }; });
+    } else {
+      var rate = tab.stepsPerSecond * movie.pace;
+      var count = Math.ceil((tab.steps - 1) * FPS / rate) + 1 + Math.round(tab.endHoldSeconds * FPS);
+      frames = [];
+      for (var i = 0; i < count; i++) {
+        var step = i * rate / FPS;
+        frames.push({ step: Math.min(tab.steps - 1, movie.pace < 1 ? step : Math.floor(step)) });
+      }
     }
     blobPromises = new Array(frames.length);
     movieFacts.textContent = frames.length.toLocaleString() + " frames  \u00b7  " + (frames.length / FPS).toFixed(1) + " s";
@@ -690,8 +705,9 @@
     });
   }
 
-  // ---- Inspect point ---- the Inspect preview of the center of the most zoomed-in keyframe (the last, if
-  // several tie), drawn into a corner of every frame at that frame's Map Evolution frame, and into a download.
+  // ---- Inspect point ---- the Inspect preview of the link's first locked point, else the center of the most
+  // zoomed-in keyframe (the last, if several tie), drawn into a corner of every frame at that frame's Map Evolution
+  // frame, and into a download.
   // A movie whose keyframes share one simulation frame plays the point's run once instead, then fades it out.
   var inspectField = $("inspect-field"), inspectCorner = $("inspect-corner");
   var engineGrid = null;
@@ -716,9 +732,11 @@
 
   function simulateInspection() {
     var k = inspectKeyframe();
+    var locked = link.view.inspect.filter(function (group) { return group.type === "point"; })[0];
+    var at = locked ? { center: locked.a, zoom: link.view.zoom } : k;
     try {
-      var precision = engineGrid.stillPrecision({ center: k.center, scale: engineGrid.defaultScale() / k.zoom, width: movieSize.width, height: movieSize.height });
-      inspection = engineGrid.inspection(k.center, precision.name);
+      var precision = engineGrid.stillPrecision({ center: at.center, scale: engineGrid.defaultScale() / at.zoom, width: movieSize.width, height: movieSize.height });
+      inspection = engineGrid.inspection(at.center, precision.name);
     } catch (err) {
       inspection = null;
     }
@@ -984,7 +1002,7 @@
 
     // The Inspect point belongs to keyframe movies, the look to Inspect ones. A changing friction has no one run to show.
     inspectField.hidden = ofInspect || frictionVaries;
-    backgroundField.hidden = paceField.hidden = !ofInspect;
+    backgroundField.hidden = paceField.hidden = trailField.hidden = !ofInspect;
     btnDownload.hidden = false;
     if (videoProblem) {
       btnDownload.textContent = videoProblem;

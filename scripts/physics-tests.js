@@ -6907,13 +6907,13 @@
       var silent = !/kfrm|size|aa:|loop/.test(ShareUrl.encode({ page: "map", scene: scene, view: mapView }));
       // A movie of the Inspect tab: the view, its points, the size and the look; and a map with points keeps the size.
       var inspectView = { center: { x: 1.5, xLo: 0, y: -2, yLo: 0 }, scale: 100, zoom: 3, speed: 2, volume: 0.5, inspect: [{ type: "point", a: { x: 6, xLo: 0, y: -4.9, yLo: 0 } }],
-        movie: { keyframes: [], size: { width: 1000, height: 1000 }, antialias: true, loop: true, subject: "inspect", background: "plain", pace: 0.25 } };
+        movie: { keyframes: [], size: { width: 1000, height: 1000 }, antialias: true, loop: true, subject: "inspect", background: "plain", pace: 0.25, trail: "fade" } };
       var inspectBack = ShareUrl.decode(ShareUrl.encode({ page: "movi", scene: scene, view: inspectView })).view;
-      var inspectOk = inspectBack.movie.subject === "inspect" && inspectBack.movie.background === "plain" && inspectBack.movie.pace === 0.25 &&
+      var inspectOk = inspectBack.movie.subject === "inspect" && inspectBack.movie.background === "plain" && inspectBack.movie.pace === 0.25 && inspectBack.movie.trail === "fade" &&
         inspectBack.movie.size.width === 1000 && inspectBack.inspect.length === 1 && inspectBack.speed === 2 && inspectBack.volume === 0.5 && inspectBack.zoom === 3;
       inspectView.movie.subject = undefined;
       var mapWithPoints = ShareUrl.encode({ page: "map", scene: scene, view: inspectView });
-      var mapLookOk = /size:1000x1000/.test(mapWithPoints) && !/subj|bkgd|fill|pace/.test(mapWithPoints);
+      var mapLookOk = /size:1000x1000/.test(mapWithPoints) && !/subj|bkgd|fill|pace|trl/.test(mapWithPoints);
       var defaults = ShareUrl.decode("#map/v:1.0,body:ci:0:0:0:30").view.movie;
       var oddLook = ShareUrl.decode("#movi/v:1.0,body:ci:0:0:0:30,subj:zzz,bkgd:zzz").view.movie;
       var badSize = ShareUrl.decode("#map/v:1.0,body:ci:0:0:0:30,size:20000x10").view.movie.size;

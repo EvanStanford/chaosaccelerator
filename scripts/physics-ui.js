@@ -558,19 +558,41 @@
     }
   }
 
-  var HINGE_RADIUS = 6;
-  var HINGE_HIT_PAD = 4; // a 6px dot is a small thing to land a mouse on
+  var HINGE_RADIUS = 10, HINGE_RING_WIDTH = 3, HINGE_PIN_RADIUS = 4;
+  var HINGE_HOLE_COLOR = "#0c0d11";
+  var PICTURE_HINGE_RADIUS = 6; // in pictures of another scene
+  var HINGE_HIT_PAD = 4; // extra room around the hinge for the mouse
 
-  // bodies: another scene's, for a picture of it; the editor's by default.
+  // A pin in a hole, HINGE_RADIUS to the ring's outer edge.
+  function drawHingePin(x, y) {
+    var color = ColorBlind.palette().selected;
+    ctx.beginPath();
+    ctx.arc(x, y, (HINGE_RADIUS - HINGE_RING_WIDTH / 2) * screenPx, 0, Math.PI * 2);
+    ctx.fillStyle = HINGE_HOLE_COLOR;
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = HINGE_RING_WIDTH * screenPx;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x, y, HINGE_PIN_RADIUS * screenPx, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+
+  // bodies: another scene's, for a picture of it, with plain dots; the editor's by default.
   function drawHinge(hinge, grabbed, bodies) {
     var p = PhysicsEngine.getHingeWorldPoint(hinge, bodies || scene.bodies);
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, HINGE_RADIUS * screenPx, 0, Math.PI * 2);
-    ctx.fillStyle = ColorBlind.palette().selected;
-    ctx.fill();
-    ctx.strokeStyle = ColorBlind.palette().selectedDark;
-    ctx.lineWidth = 2 * screenPx;
-    ctx.stroke();
+    if (bodies) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, PICTURE_HINGE_RADIUS * screenPx, 0, Math.PI * 2);
+      ctx.fillStyle = ColorBlind.palette().selected;
+      ctx.fill();
+      ctx.strokeStyle = ColorBlind.palette().selectedDark;
+      ctx.lineWidth = 2 * screenPx;
+      ctx.stroke();
+    } else {
+      drawHingePin(p.x, p.y);
+    }
     if (grabbed) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, (HINGE_RADIUS + 5) * screenPx, 0, Math.PI * 2);
@@ -594,13 +616,7 @@
     ctx.lineTo(drag.current.x, drag.current.y);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.beginPath();
-    ctx.arc(drag.current.x, drag.current.y, HINGE_RADIUS * screenPx, 0, Math.PI * 2);
-    ctx.fillStyle = ColorBlind.palette().selected;
-    ctx.fill();
-    ctx.strokeStyle = ColorBlind.palette().selectedDark;
-    ctx.lineWidth = 2 * screenPx;
-    ctx.stroke();
+    drawHingePin(drag.current.x, drag.current.y);
     ctx.restore();
   }
 
@@ -665,7 +681,8 @@
     return SPRING_WIDTH_MIN + (SPRING_WIDTH_MAX - SPRING_WIDTH_MIN) * springStiffnessT(stiffness);
   }
 
-  function traceSpringPath(a, b, restLength) {
+  // extra {a, b}: more straight stub at each end, in world units (to clear a ball the end sits in).
+  function traceSpringPath(a, b, restLength, extra) {
     var dx = b.x - a.x, dy = b.y - a.y;
     var len = Math.sqrt(dx * dx + dy * dy);
     ctx.beginPath();
@@ -673,26 +690,27 @@
     if (len < 1e-6) return;
     var ux = dx / len, uy = dy / len, px = -uy, py = ux;
     var lead = Math.min(SPRING_LEAD * screenPx, len * 0.2);
+    var leadA = Math.min(lead + (extra ? extra.a : 0), len * 0.45), leadB = Math.min(lead + (extra ? extra.b : 0), len * 0.45);
     var coils = clamp(Math.max(Math.round(restLength / (SPRING_COIL_PITCH * screenPx)), Math.ceil(len / (SPRING_COIL_MAX_PITCH * screenPx))), 6, 40);
-    var span = len - 2 * lead;
-    ctx.lineTo(a.x + ux * lead, a.y + uy * lead);
+    var span = len - leadA - leadB;
+    ctx.lineTo(a.x + ux * leadA, a.y + uy * leadA);
     for (var k = 0; k < coils * 2; k++) {
-      var along = lead + span * (k + 0.5) / (coils * 2);
+      var along = leadA + span * (k + 0.5) / (coils * 2);
       var side = (k % 2 === 0 ? 1 : -1) * SPRING_COIL_AMPLITUDE * screenPx;
       ctx.lineTo(a.x + ux * along + px * side, a.y + uy * along + py * side);
     }
-    ctx.lineTo(b.x - ux * lead, b.y - uy * lead);
+    ctx.lineTo(b.x - ux * leadB, b.y - uy * leadB);
     ctx.lineTo(b.x, b.y);
   }
 
-  function drawSpringShape(a, b, stiffness, restLength, selected, alpha, color) {
+  function drawSpringShape(a, b, stiffness, restLength, selected, alpha, color, extra) {
     ctx.save();
     ctx.globalAlpha = alpha === undefined ? 1 : alpha;
     color = color || ColorBlind.palette().spring;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     var width = springLineWidth(stiffness) * screenPx;
-    traceSpringPath(a, b, restLength);
+    traceSpringPath(a, b, restLength, extra);
     if (selected) {
       ctx.lineWidth = width + 4 * screenPx;
       ctx.strokeStyle = ColorBlind.palette().selected;
@@ -3877,10 +3895,21 @@
       drawInto(c, function () { drawPortal(c, x, y, angle, length, color, opts); });
     },
     // One spring into someone else's canvas, drawn as the editor draws it; `color` is optional (an inspected point's hue).
-    drawSpringBetween: function (targetCtx, a, b, stiffness, restLength, color) {
-      drawInto(targetCtx, function () { drawSpringShape(a, b, stiffness, restLength, false, 1, color); });
+    // wide draws the whole shape (coils, line, ends) that many times as big; 1 when left out.
+    drawSpringBetween: function (targetCtx, a, b, stiffness, restLength, color, wide, extra) {
+      drawInto(targetCtx, function () {
+        screenPx = wide || 1;
+        drawSpringShape(a, b, stiffness, restLength, false, 1, color, extra);
+      });
     },
-    // Every hinge pin of a scene, as the editor draws them.
+    // The editor's hinge marker into someone else's canvas, `radius` to its outer edge.
+    drawHingePin: function (targetCtx, x, y, radius) {
+      drawInto(targetCtx, function () {
+        screenPx = radius / HINGE_RADIUS;
+        drawHingePin(x, y);
+      });
+    },
+    // Every hinge of a scene, as plain dots.
     drawSceneHinges: function (targetCtx, sceneToDraw) {
       drawInto(targetCtx, function () {
         (sceneToDraw.hinges || []).forEach(function (h) { drawHinge(h, false, sceneToDraw.bodies); });
