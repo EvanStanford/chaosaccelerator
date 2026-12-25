@@ -3733,6 +3733,80 @@
     }
   );
 
+  // A two-rod pendulum swinging into an anchored post.
+  function postScene(first, on, friction) {
+    var s = pendulumScene(2, on, first, 2.0, { collisionsEnabled: true, friction: friction });
+    s.bodies.push(PhysicsEngine.createCircle(60, 250, 30, true));
+    return s;
+  }
+  function contactSteps(scene, steps) {
+    var s = PhysicsEngine.cloneScene(scene), flags = [], hits = [];
+    for (var i = 0; i < steps; i++) {
+      PhysicsEngine.step(s, DT, { contactFlags: flags });
+      if (flags.some(Boolean)) hits.push(i);
+    }
+    return hits;
+  }
+
+  addTest(
+    "A hinged chain that hits something ends the same whichever step the hit falls in",
+    "a hit stops the whole chain at the hit time (PhysicsEngine.step's hitChains). With only the hit body stopped, two starts either side of the angle where the hit moves a step ended 0.3px apart, an edge in the map",
+    function () {
+      var worst = 0, gap = 0, neighbours = true, d = 1e-10;
+      [[0, 0], [0, 0.2], [32, 0], [32, 0.2]].forEach(function (c) {
+        function hitStep(first) { return contactSteps(postScene(first, c[0], c[1]), 60)[0]; }
+        var lo = 1.2, hi = 1.2, at = hitStep(lo);
+        while (hitStep(hi) === at && hi < 2) hi += 0.01;
+        for (var k = 0; k < 45; k++) {
+          var mid = (lo + hi) / 2;
+          if (hitStep(mid) === at) lo = mid; else hi = mid;
+        }
+        if (hitStep(lo - d) !== at || hitStep(hi + d) !== at + 1) neighbours = false;
+        var a = postScene(lo - d, c[0], c[1]), b = postScene(hi + d, c[0], c[1]);
+        for (var i = 0; i < at + 12; i++) { PhysicsEngine.step(a, DT); PhysicsEngine.step(b, DT); }
+        worst = Math.max(worst, Math.hypot(a.bodies[1].x - b.bodies[1].x, a.bodies[1].y - b.bodies[1].y));
+        gap = Math.max(gap, hingeGap(a), hingeGap(b));
+      });
+      return {
+        pass: neighbours && worst < 1e-5 && gap < 1e-9,
+        detail: "two rods on a post, slider off and at 32, with and without friction: 10 steps after the hit the far rod is " + worst.toExponential(1) +
+          "px apart between starts 2e-10rad apart, either side of the angle where the hit moves a step" + (neighbours ? "" : " (the hit did not move by one step)") +
+          "; joints apart by at most " + gap.toExponential(1) + "px",
+      };
+    }
+  );
+
+  addTest(
+    "A hinged chain's hit agrees between the JS engine and the GPU compiler",
+    "the chain's one hit time, its share of the step's hinge impulse before the hit and the impulse after it are hand-synced in physics-engine.js and both spellings of generateStepOnceGLSL",
+    function () {
+      var lone = pendulumScene(1, 0, 1.0, 0, { collisionsEnabled: true, friction: 0.3 });
+      lone.bodies.push(PhysicsEngine.createCircle(-60, 165, 30, true));
+      var free = pendulumScene(2, 0, 0.5, 1.4, { collisionsEnabled: true });
+      free.hinges.shift();
+      free.bodies.push(PhysicsEngine.createLine(100, 420, 900, 0.1, true));
+      var three = pendulumScene(3, 0, 1.2, 2.0, { collisionsEnabled: true });
+      three.bodies.push(PhysicsEngine.createCircle(60, 250, 30, true));
+      var scenes = [postScene(1.2, 0, 0), postScene(1.2, 0, 0.2), postScene(1.2, 16, 0.2), lone, free, three];
+      var hit = scenes.every(function (scene) { return contactSteps(scene, 150).length > 0; });
+      var lowered = 0;
+      PhysicsGPU.setSubstepLimitHook(function () { lowered++; });
+      var worstDf = 0, worstF32 = 0;
+      scenes.forEach(function (scene) {
+        var cpu = PhysicsEngine.runTrajectory(scene, 150, DT);
+        worstDf = Math.max(worstDf, maxTrajectoryError(cpu, PhysicsGPU.runSceneOnGPU(scene, 150, "df"), 150));
+        worstF32 = Math.max(worstF32, maxTrajectoryError(cpu, PhysicsGPU.runSceneOnGPU(scene, 150, "f32"), 100));
+      });
+      PhysicsGPU.setSubstepLimitHook(null);
+      return {
+        pass: hit && (lowered > 0 || (worstDf < 1e-3 && worstF32 < 0.5)),
+        detail: !hit ? "a scene never touched anything" : lowered ? "not compared: this GPU lowered the count " + lowered + " times"
+          : "6 scenes (two rods on a post, with friction, with friction at 16, one rod with friction, a free pair on a line, three rods): df " +
+            worstDf.toExponential(1) + "px over 150 steps, f32 " + worstF32.toExponential(1) + "px over the first 100",
+      };
+    }
+  );
+
   // A ball dropped onto an anchored planet of its own size, hitting at ~1500px/s into a ~19,600px/s^2 pull.
   function planetBounceScene(dy) {
     var b = PhysicsEngine.createCircle(734.3, -64 + dy, 45, false), p = PhysicsEngine.createCircle(690.2, 551.7, 45, true);
@@ -7916,7 +7990,7 @@
     function (done) {
       var frame = document.createElement("iframe");
       frame.style.cssText = "position:fixed;right:0;bottom:0;width:320px;height:240px;border:0;opacity:0.01;pointer-events:none";
-      frame.src = "chaos.html?v=m339#map/v:1.0,body:ci:-190.6933:87.7317:0:45:100.7666:178.127;" +
+      frame.src = "chaos.html?v=m340#map/v:1.0,body:ci:-190.6933:87.7317:0:45:100.7666:178.127;" +
         "ci:-26.39:-225.5231:0:45:-216.1915:-1.1083;ci:137.8631:88.2791:0:45:118.4853:-174.5924;ci:-28.7845:-24.259:0:5," +
         "xinp:3.vx,yinp:3.vy,outp:0.3.dist,edge:infi,mgrv:t,coll:f,asub:t,frmw:1487,frmh:1080,zoom:6.9";
       // Substeps are the tab's own choice, never a link's.

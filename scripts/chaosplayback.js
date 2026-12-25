@@ -583,7 +583,7 @@
       if (sharedFriction !== null) engineScene.friction = sharedFriction;
       engineScene.simulationSteps = movie.keyframes.reduce(function (most, k) { return Math.max(most, k.step); }, link.scene.simulationSteps);
       engineSteps = engineScene.simulationSteps;
-      engine.src = "chaos.html?v=m339#" + ShareUrl.encode({ page: ShareUrl.PAGE_MAP, scene: engineScene, view: view });
+      engine.src = "chaos.html?v=m340#" + ShareUrl.encode({ page: ShareUrl.PAGE_MAP, scene: engineScene, view: view });
       return;
     }
     // Without the map's own copy, the engine rebuilds the points from the link, so it needs them and their view.
@@ -595,7 +595,7 @@
         view.speed = link.view.speed;
         view.inspect = link.view.inspect;
       }
-      engine.src = "chaos.html?v=m339#" + ShareUrl.encode({ page: ShareUrl.PAGE_MAP, scene: link.scene, view: view });
+      engine.src = "chaos.html?v=m340#" + ShareUrl.encode({ page: ShareUrl.PAGE_MAP, scene: link.scene, view: view });
     });
   }
 

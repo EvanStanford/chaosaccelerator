@@ -1346,6 +1346,32 @@
       !springList.some(function (sp) { return (!sp.aIsWorld && isShaken(sp.a)) || isShaken(sp.b); });
     // flags.friction: the library has FRICTION in it, so the hinged bodies' substeps take it as hingedKick does.
     var hingeRub = hingeSub && !!flags.friction;
+    // A hit chain's plain-step impulses take the friction of the half step the kick runs past the hit.
+    var chRubbed = !hingeSub && !!(flags && flags.friction);
+    // PhysicsEngine.hingeChains. Outside Planet Mode a chain some pair can reach stops as one at its earliest hit.
+    var chainRoot = {};
+    function chainFind(m) { return chainRoot[m] === m ? m : (chainRoot[m] = chainFind(chainRoot[m])); }
+    shakeBodies.forEach(function (m) { chainRoot[m] = m; });
+    shakeSides.forEach(function (pair) {
+      if (!pair[0].fixed && !pair[1].fixed) chainRoot[chainFind(pair[0].body)] = chainFind(pair[1].body);
+    });
+    var chains = [];
+    shakeSides.forEach(function (pair, h) {
+      var root = chainFind((pair[0].fixed ? pair[1] : pair[0]).body);
+      var chain = chains.filter(function (c) { return c.root === root; })[0];
+      if (!chain) chains.push(chain = { root: root, id: chains.length, H: [], bodies: [] });
+      chain.H.push(h);
+      pair.forEach(function (sd) { if (!sd.fixed && chain.bodies.indexOf(sd.body) === -1) chain.bodies.push(sd.body); });
+    });
+    var splitChains = mutualGravity ? [] : chains.filter(function (c) {
+      return pairs.some(function (pair) { return c.bodies.indexOf(pair[0]) !== -1 || c.bodies.indexOf(pair[1]) !== -1; });
+    });
+    var chainOf = {};
+    splitChains.forEach(function (c) {
+      c.bodies.sort(function (a, b) { return a - b; });
+      c.bodies.forEach(function (m) { chainOf[m] = c; });
+    });
+    function chainOfHinge(h) { return chains.filter(function (c) { return c.H.indexOf(h) !== -1; })[0]; }
     var adaptiveSubsteps = !!(flags && flags.adaptiveSubsteps) && (!!mutualGravity || springList.length > 0 || hingeSub);
     if (contactBody >= 0) lines.push("bool g_contact" + contactBody + " = false;");
     // u_substepN: the most substeps a step takes. u_substepScale: DT times that. u_substepFloor: the fewest, raised
@@ -1920,26 +1946,29 @@
         });
       });
     }
+    var allHinges = shaken.map(function (hg, h) { return h; });
     // PhysicsEngine.solveHinges, unrolled: rhs(h) in, impulses out in shB. rn names a side's arm on the gap's
-    // side, r0 on the impulse's. lin, when given, scales what an impulse adds to a velocity.
-    function hingeSystemLines(ind, rhs, rn, r0, lin) {
-      for (var r = 0; r < N; r++) {
+    // side, r0 on the impulse's. lin, when given, scales what an impulse adds to a velocity. `set`, when given,
+    // is one chain: its hinges (places in `shaken`) and bodies.
+    function hingeSystemLines(ind, rhs, rn, r0, lin, set) {
+      var hs = set ? set.H : allHinges, size = 2 * hs.length;
+      for (var r = 0; r < size; r++) {
         lines.push(ind + E.scalarType + " " + (function () {
           var decl = [];
-          for (var c = 0; c < N; c++) decl.push(shJ(r, c) + " = " + E.zero);
+          for (var c = 0; c < size; c++) decl.push(shJ(r, c) + " = " + E.zero);
           return decl.join(", ");
         })() + ";");
       }
-      shaken.forEach(function (hg, h) {
-        var b = rhs(h);
+      hs.forEach(function (hh, h) {
+        var b = rhs(hh);
         lines.push(ind + E.scalarType + " shB" + (2 * h) + " = " + b[0] + ", shB" + (2 * h + 1) + " = " + b[1] + ";");
       });
       // dGap_h / dP_k: every body both hinges touch.
-      shaken.forEach(function (hg, h) {
-        shaken.forEach(function (hk, k) {
-          shakeSides[h].forEach(function (sh) {
+      hs.forEach(function (hh, h) {
+        hs.forEach(function (kk, k) {
+          shakeSides[hh].forEach(function (sh) {
             if (sh.fixed) return;
-            shakeSides[k].forEach(function (sk) {
+            shakeSides[kk].forEach(function (sk) {
               if (sk.fixed || sk.body !== sh.body) return;
               var plus = sh.sign === sk.sign, m = "BODY" + sh.body + "_INV_MASS", inv = "BODY" + sh.body + "_INV_INERTIA";
               var n1 = rn(sh), o1 = r0(sk);
@@ -1953,25 +1982,25 @@
         });
       });
       // Elimination without pivoting, then back substitution, in the engine's order.
-      for (var ei = 0; ei < N; ei++) {
-        for (var ej = ei + 1; ej < N; ej++) {
+      for (var ei = 0; ei < size; ei++) {
+        for (var ej = ei + 1; ej < size; ej++) {
           var f = "shF" + ej + "_" + ei;
           lines.push(ind + E.scalarType + " " + f + " = " + E.div(shJ(ej, ei), shJ(ei, ei)) + ";");
-          for (var ek = ei + 1; ek < N; ek++) lines.push(ind + shJ(ej, ek) + " = " + E.sub(shJ(ej, ek), E.mul(f, shJ(ei, ek))) + ";");
+          for (var ek = ei + 1; ek < size; ek++) lines.push(ind + shJ(ej, ek) + " = " + E.sub(shJ(ej, ek), E.mul(f, shJ(ei, ek))) + ";");
           lines.push(ind + "shB" + ej + " = " + E.sub("shB" + ej, E.mul(f, "shB" + ei)) + ";");
         }
       }
-      for (var bi = N - 1; bi >= 0; bi--) {
+      for (var bi = size - 1; bi >= 0; bi--) {
         var sum = "shB" + bi;
-        for (var bj = bi + 1; bj < N; bj++) sum = E.sub(sum, E.mul(shJ(bi, bj), "shB" + bj));
+        for (var bj = bi + 1; bj < size; bj++) sum = E.sub(sum, E.mul(shJ(bi, bj), "shB" + bj));
         lines.push(ind + "shB" + bi + " = " + E.div(sum, shJ(bi, bi)) + ";");
       }
     }
     // What the impulses in shB, through the arms r0, give each body: added to dvN and dwN.
-    function hingeGatherLines(ind, r0, dv, dw, lin) {
-      shaken.forEach(function (hg, h) {
+    function hingeGatherLines(ind, r0, dv, dw, lin, set) {
+      (set ? set.H : allHinges).forEach(function (hh, h) {
         var Px = "shB" + (2 * h), Py = "shB" + (2 * h + 1);
-        shakeSides[h].forEach(function (sd) {
+        shakeSides[hh].forEach(function (sd) {
           if (sd.fixed) return;
           var plus = sd.sign > 0, m = "BODY" + sd.body + "_INV_MASS", inv = "BODY" + sd.body + "_INV_INERTIA";
           lines.push(ind + addTo(dv + sd.body + ".x", lin ? E.mul(E.mul(Px, m), lin) : E.mul(Px, m), plus));
@@ -1981,16 +2010,16 @@
       });
     }
     // One Newton pass of PhysicsEngine.hingeImpulses: the poses after o.h at the velocities so far, the gaps
-    // there, and the impulses that close them added to o.dv and o.dw.
-    function hingeNewtonLines(ind, o) {
-      shakeBodies.forEach(function (i) {
+    // there, and the impulses that close them over o.hDiv (o.h when not given) added to o.dv and o.dw.
+    function hingeNewtonLines(ind, o, set) {
+      (set ? set.bodies : shakeBodies).forEach(function (i) {
         lines.push(ind + E.scalarType + " shAE" + i + " = " + E.add(o.angle(i), E.mul(E.add(o.w + i, o.dw + i), o.h)) + ";");
         lines.push(ind + sinCosDecl("shSE" + i, "shCE" + i, "shAE" + i));
         lines.push(ind + E.vecType + " shPE" + i + " = " + E.vec(
           E.add(o.pos(i) + ".x", E.mul(E.add(o.v + i + ".x", o.dv + i + ".x"), o.h)),
           E.add(o.pos(i) + ".y", E.mul(E.add(o.v + i + ".y", o.dv + i + ".y"), o.h))) + ";");
       });
-      shaken.forEach(function (hg, h) {
+      (set ? set.H : allHinges).forEach(function (h) {
         var ends = shakeSides[h].map(function (sd) {
           if (sd.fixed) return sd.fixed;
           var arm = "shRE" + sd.param;
@@ -1999,28 +2028,30 @@
         });
         lines.push(ind + E.vecType + " shG" + h + " = " + E.vsub(ends[1], ends[0]) + ";");
       });
-      hingeSystemLines(ind, function (h) { return [E.div(E.neg("shG" + h + ".x"), o.h), E.div(E.neg("shG" + h + ".y"), o.h)]; },
-        function (sd) { return "shRE" + sd.param; }, o.r0, o.lin);
-      hingeGatherLines(ind, o.r0, o.dv, o.dw, o.lin);
+      var over = o.hDiv || o.h;
+      hingeSystemLines(ind, function (h) { return [E.div(E.neg("shG" + h + ".x"), over), E.div(E.neg("shG" + h + ".y"), over)]; },
+        function (sd) { return "shRE" + sd.param; }, o.r0, o.lin, set);
+      hingeGatherLines(ind, o.r0, o.dv, o.dw, o.lin, set);
     }
     // PhysicsEngine.hingeVelocityImpulses, added on: velocities vN and spins wN made to agree at each hinge,
     // through the arms `arm` names.
-    function hingeProjectLines(ind, v, w, arm, lin) {
+    function hingeProjectLines(ind, v, w, arm, lin, set) {
+      var bs = set ? set.bodies : shakeBodies;
       lines.push(ind + "{");
-      shakeSides.forEach(function (pair, h) {
-        var at = pair.map(function (sd) {
+      (set ? set.H : allHinges).forEach(function (h) {
+        var at = shakeSides[h].map(function (sd) {
           if (sd.fixed) return E.zeroVec;
           var r = arm(sd), b = sd.body;
           return E.vec(E.sub(v + b + ".x", E.mul(w + b, r + ".y")), E.add(v + b + ".y", E.mul(w + b, r + ".x")));
         });
         lines.push(ind + "  " + E.vecType + " shG" + h + " = " + E.vsub(at[1], at[0]) + ";");
       });
-      hingeSystemLines(ind + "  ", function (h) { return [E.neg("shG" + h + ".x"), E.neg("shG" + h + ".y")]; }, arm, arm, lin);
-      shakeBodies.forEach(function (i) {
+      hingeSystemLines(ind + "  ", function (h) { return [E.neg("shG" + h + ".x"), E.neg("shG" + h + ".y")]; }, arm, arm, lin, set);
+      bs.forEach(function (i) {
         lines.push(ind + "  " + E.vecType + " shPv" + i + " = " + E.zeroVec + "; " + E.scalarType + " shPw" + i + " = " + E.zero + ";");
       });
-      hingeGatherLines(ind + "  ", arm, "shPv", "shPw", lin);
-      shakeBodies.forEach(function (i) {
+      hingeGatherLines(ind + "  ", arm, "shPv", "shPw", lin, set);
+      bs.forEach(function (i) {
         lines.push(ind + "  " + v + i + " = " + E.vadd(v + i, "shPv" + i) + "; " + w + i + " = " + E.add(w + i, "shPw" + i) + ";");
       });
       lines.push(ind + "}");
@@ -2079,15 +2110,31 @@
         lines.push("    ssRate = max(ssRate, (length(" + vel(pb) + " - " + vel(pa) + ") + sqrt(" + gm + " / s)) / s); }");
       });
       // A hinged body's spin plus the rate it would swing at alone on that hinge.
-      if (hingeSub) shakeSides.forEach(function (pair) {
+      var hingedRateLines = function (ind, sd, out) {
+        var arm = df ? "vec2(dfToFloat(" + sd.param + ".x), dfToFloat(" + sd.param + ".y))" : sd.param;
+        lines.push(ind + "{ float arm = length(" + arm + ");");
+        lines.push(ind + "  " + out + " = max(" + out + ", abs(" + f(B(sd.body) + ".w") + ") + sqrt(" + fnum(PE.GRAVITY) + " * arm / (" +
+          f("BODY" + sd.body + "_INV_MASS") + " / " + f("BODY" + sd.body + "_INV_INERTIA") + " + arm * arm))); }");
+      };
+      // A hit chain's second part counts its own spins anew, so each chain's rate is kept apart.
+      var chainRates = hingeSub && splitChains.length > 0;
+      if (chainRates) {
+        lines.push("  float ssRateFree = ssRate;");
+        chains.forEach(function (c) { lines.push("  float ssRateC" + c.id + " = 0.0;"); });
+      }
+      if (hingeSub) shakeSides.forEach(function (pair, h) {
         pair.forEach(function (sd) {
-          if (sd.fixed) return;
-          var arm = df ? "vec2(dfToFloat(" + sd.param + ".x), dfToFloat(" + sd.param + ".y))" : sd.param;
-          lines.push("  { float arm = length(" + arm + ");");
-          lines.push("    ssRate = max(ssRate, abs(" + f(B(sd.body) + ".w") + ") + sqrt(" + fnum(PE.GRAVITY) + " * arm / (" +
-            f("BODY" + sd.body + "_INV_MASS") + " / " + f("BODY" + sd.body + "_INV_INERTIA") + " + arm * arm))); }");
+          if (!sd.fixed) hingedRateLines("  ", sd, chainRates ? "ssRateC" + chainOfHinge(h).id : "ssRate");
         });
       });
+      if (chainRates) {
+        chains.forEach(function (c) { lines.push("  ssRate = max(ssRate, ssRateC" + c.id + ");"); });
+        splitChains.forEach(function (c) {
+          lines.push("  float chRateOut" + c.id + " = " + chains.reduce(function (acc, o) {
+            return o === c ? acc : "max(" + acc + ", ssRateC" + o.id + ")";
+          }, "ssRateFree") + ";");
+        });
+      }
       lines.push("  int ssK = max(int(min(ceil(ssRate * u_substepScale), float(u_substepN))), u_substepFloor);");
       // PhysicsEngine.nearContact: these bodies take this step plainly.
       var ssNear = substepApart ? ssSubs.slice() : consts.map(function () { return false; });
@@ -2110,6 +2157,9 @@
         shakeBodies.forEach(function (i) {
           lines.push("  " + E.vecType + " ssHDv" + i + " = " + E.zeroVec + ", ssHEnd" + i + " = " + E.zeroVec + "; " +
             E.scalarType + " ssHDw" + i + " = " + E.zero + ", ssHTurn" + i + " = " + E.zero + ";");
+          // The synchronized velocity and spin the substeps start and end on, for a hit read off their path.
+          if (chainOf[i]) lines.push("  " + E.vecType + " ssHV0_" + i + " = " + E.zeroVec + ", ssHV1_" + i + " = " + E.zeroVec + "; " +
+            E.scalarType + " ssHW0_" + i + " = " + E.zero + ", ssHW1_" + i + " = " + E.zero + ";");
         });
         fixedAnchorLines("  ");
       }
@@ -2137,6 +2187,9 @@
           });
         });
         if (hingeRub) hingeProjectLines("    ", "ssV", "ssW", armAt, null);
+        shakeBodies.forEach(function (i) {
+          if (chainOf[i]) lines.push("    ssHV0_" + i + " = ssV" + i + "; ssHW0_" + i + " = ssW" + i + ";");
+        });
       }
       var legC = 1 / (2 - Math.cbrt(2));
       // The bound is the same for every pixel; a pixel done sooner idles through the rest.
@@ -2277,6 +2330,9 @@
           lines.push("    " + E.vecType + " ssEnd" + i + " = " + (hingeRub ? hingedKickExpr("ssV" + i, back, "ssA" + i, E.neg("ssRubStep"), true)
             : E.advanceVelocityRaw + "(ssV" + i + ", " + back + ", ssA" + i + ")") + ";");
         });
+        shakeBodies.forEach(function (i) {
+          if (chainOf[i]) lines.push("    ssHV1_" + i + " = ssV" + i + "; ssHW1_" + i + " = ssW" + i + ";");
+        });
         hingeProjectLines("    ", "ssEnd", "ssW", armAt, hingeRub ? "ssLinEnd" : null);
         shakeBodies.forEach(function (i) {
           var chord = df ? "dv2(dfDiv(dfSub(ssP" + i + ".x, " + B(i) + ".x), DF_DT), dfDiv(dfSub(ssP" + i + ".y, " + B(i) + ".y), DF_DT))"
@@ -2344,6 +2400,9 @@
       });
       lines.push("    }");
       lines.push("  }");
+      if (!hingeSub) shakeBodies.forEach(function (i) {
+        if (chainOf[i]) lines.push("  " + E.vecType + " vPlain" + i + " = vFull" + i + ";");
+      });
       if (hingeSub) lines.push("  if (ssHinged) { " + shakeBodies.map(function (i) {
         return "shDv" + i + " = ssHDv" + i + "; shDw" + i + " = ssHDw" + i + ";";
       }).join(" ") + " } else {");
@@ -2536,11 +2595,14 @@
     // A body in no pair keeps the whole step: no tHit, vPre is vFull, and leg 2 is skipped.
     var paired = {};
     pairs.forEach(function (pair) { paired[pair[0]] = true; paired[pair[1]] = true; });
+    // Bodies with a tHit of their own: the paired ones and the rest of any chain that stops as one.
+    var stops = {};
+    Object.keys(paired).concat(Object.keys(chainOf)).forEach(function (k) { stops[k] = true; });
     function contactTHitExpr(varName, slot) {
       return varName + "." + slot + ".hit ? " + varName + "." + slot + ".tHit : " + E.DT;
     }
     for (var q = 0; q < n; q++) {
-      if (consts[q].isAnchored || !paired[q]) continue;
+      if (consts[q].isAnchored || !stops[q]) continue;
       lines.push("  " + E.scalarType + " body" + q + "THit = " + E.DT + ";");
     }
     pairs.forEach(function (pair) {
@@ -2574,6 +2636,55 @@
       });
     });
     if (anyBounce && !substepApart) apartLines(bApart).forEach(function (l) { lines.push(l); });
+    // PhysicsEngine.step's hitChains: each chain's hit time and what its first part takes from the whole step.
+    var chLit = df ? global.PhysicsDF.num : fnum, chOne = df ? "DF_ONE" : "1.0";
+    var splitFloor = df ? "dfMulPow2(DF_DT, " + fnum(PE.HINGE_SPLIT_FLOOR) + ")" : "DT * " + fnum(PE.HINGE_SPLIT_FLOOR);
+    function chMax(a, b) { return df ? "dfMax(" + a + ", " + b + ")" : "max(" + a + ", " + b + ")"; }
+    function chScale(v, k) { return df ? "dv2Scale(" + v + ", " + k + ")" : "(" + v + ") * (" + k + ")"; }
+    function chArm(sd) { return "chR" + sd.param; }
+    function chSin(m) { return df ? "sinB" + m : "chSn" + m; }
+    function chCos(m) { return df ? "cosB" + m : "chCs" + m; }
+    function chainSides(c, fn) {
+      c.H.forEach(function (h) { shakeSides[h].forEach(function (sd) { if (!sd.fixed) fn(sd); }); });
+    }
+    splitChains.forEach(function (c) {
+      var t = "chT" + c.id, hit = "chHit" + c.id;
+      lines.push("  " + E.scalarType + " " + t + " = " + c.bodies.map(function (m) { return "body" + m + "THit"; })
+        .reduce(function (acc, x) { return E.min(acc, x); }) + ";");
+      lines.push("  bool " + hit + " = " + (hingeSub ? "ssHinged" : "shOk") + " && " + E.less(t, E.DT) + ";");
+      if (hingeSub) c.bodies.forEach(function (m) {
+        lines.push("  " + E.vecType + " chBend" + m + " = " + E.zeroVec + ", chVel" + m + " = " + E.zeroVec + "; " +
+          E.scalarType + " chTurn" + m + " = " + E.zero + ", chSpin" + m + " = " + E.zero + ";");
+      });
+      lines.push("  if (" + hit + ") {");
+      c.bodies.forEach(function (m) { lines.push("    body" + m + "THit = " + t + ";"); });
+      if (hingeSub) {
+        lines.push("    " + E.scalarType + " chU = " + E.div(t, E.DT) + ";");
+        lines.push("    " + E.scalarType + " chU1 = " + E.sub(chOne, "chU") + ";");
+        lines.push("    " + E.scalarType + " chUU = " + E.mul("chU", "chU") + ";");
+        lines.push("    " + E.scalarType + " chF0 = " + E.mul(E.mul(E.mul("chU", "chU1"), "chU1"), E.DT) + ";");
+        lines.push("    " + E.scalarType + " chF1 = " + E.neg(E.mul(E.mul("chUU", "chU1"), E.DT)) + ";");
+        lines.push("    " + E.scalarType + " chG0 = " + E.add(E.sub(chOne, E.mul(chLit(4), "chU")), E.mul(chLit(3), "chUU")) + ";");
+        lines.push("    " + E.scalarType + " chG1 = " + E.sub(E.mul(chLit(3), "chUU"), E.mul(chLit(2), "chU")) + ";");
+        c.bodies.forEach(function (m) {
+          lines.push("    { " + E.vecType + " d0 = " + E.vsub("ssHV0_" + m, "vFull" + m) + ", d1 = " + E.vsub("ssHV1_" + m, "vFull" + m) + ";");
+          lines.push("      " + E.scalarType + " wc = " + E.add(B(m) + ".w", "ssHTurn" + m) + ";");
+          lines.push("      " + E.scalarType + " e0 = " + E.sub("ssHW0_" + m, "wc") + ", e1 = " + E.sub("ssHW1_" + m, "wc") + ";");
+          lines.push("      chBend" + m + " = " + E.vadd(chScale("d0", "chF0"), chScale("d1", "chF1")) + ";");
+          lines.push("      chTurn" + m + " = " + E.add(E.mul("e0", "chF0"), E.mul("e1", "chF1")) + ";");
+          lines.push("      chVel" + m + " = " + E.vadd(E.vadd("vFull" + m, chScale("d0", "chG0")), chScale("d1", "chG1")) + ";");
+          lines.push("      chSpin" + m + " = " + E.add(E.add("wc", E.mul("e0", "chG0")), E.mul("e1", "chG1")) + "; }");
+        });
+      } else {
+        lines.push("    " + E.scalarType + " chShare = " + E.div(t, E.DT) + ";");
+        c.bodies.forEach(function (m) {
+          lines.push("    shDv" + m + " = " + chScale("shDv" + m, "chShare") + "; shDw" + m + " = " + E.mul("shDw" + m, "chShare") + ";");
+          lines.push("    vFull" + m + " = " + E.vadd("vPlain" + m, "shDv" + m) + ";");
+          if (chRubbed) lines.push("    shDv" + m + " = " + E.advanceVelocityRaw + "(shDv" + m + ", " + E.halfDT + ", " + E.zeroVec + ");");
+        });
+      }
+      lines.push("  }");
+    });
     lines.push("");
 
     bounceBody.forEach(function (on, g) { if (on && gravTurned[g]) lines.push("  " + E.scalarType + " bSpin0" + g + " = " + B(g) + ".w;"); });
@@ -2581,7 +2692,7 @@
     // half a step and leg 2 takes the rest (PhysicsEngine.step's bodyTKick).
     for (var g3 = 0; g3 < n; g3++) {
       if (consts[g3].isAnchored) continue;
-      var t1 = paired[g3] ? "body" + g3 + "THit" : E.DT;
+      var t1 = stops[g3] ? "body" + g3 + "THit" : E.DT;
       lines.push("  " + B(g3) + ".x = " + E.add(B(g3) + ".x", E.mul("vFull" + g3 + ".x", t1)) + ";");
       lines.push("  " + B(g3) + ".y = " + E.add(B(g3) + ".y", E.mul("vFull" + g3 + ".y", t1)) + ";");
       if (bounceBody[g3]) {
@@ -2600,12 +2711,20 @@
       } else {
         lines.push("  " + B(g3) + ".angle = " + E.add(B(g3) + ".angle", E.mul(B(g3) + ".w", t1)) + ";");
       }
-      if (paired[g3]) {
+      if (stops[g3]) {
         var tk1 = "body" + g3 + "TKick";
         lines.push("  " + E.scalarType + " " + tk1 + " = " + E.DT + ";");
         lines.push("  if (" + E.less(t1, E.DT) + ") " + tk1 + " = " + E.add(t1, E.halfDT) + ";");
         lines.push("  " + E.vecType + " vPre" + g3 + " = " + (isShaken(g3) ? E.vadd(advance(g3, "u" + g3, tk1), "shDv" + g3) : advance(g3, "u" + g3, tk1)) + ";");
         lines.push("  " + B(g3) + ".vx = vPre" + g3 + ".x; " + B(g3) + ".vy = vPre" + g3 + ".y;");
+        // A hit chain after substeps stands on their path.
+        if (hingeSub && chainOf[g3]) {
+          lines.push("  if (chHit" + chainOf[g3].id + ") {");
+          lines.push("    " + B(g3) + ".x = " + E.add(B(g3) + ".x", "chBend" + g3 + ".x") + "; " + B(g3) + ".y = " + E.add(B(g3) + ".y", "chBend" + g3 + ".y") + ";");
+          lines.push("    " + B(g3) + ".angle = " + E.add(B(g3) + ".angle", "chTurn" + g3) + ";");
+          lines.push("    " + B(g3) + ".vx = chVel" + g3 + ".x; " + B(g3) + ".vy = chVel" + g3 + ".y; " + B(g3) + ".w = chSpin" + g3 + ";");
+          lines.push("  }");
+        }
       } else if (adaptiveSubsteps && ssSubs[g3] && !(hingeSub && isShaken(g3))) {
         // After substeps vFull is the chord; the end velocity comes from the equivalent acceleration.
         lines.push("  " + E.vecType + " vEnd" + g3 + " = " + advance(g3, "u" + g3, E.DT) + ";");
@@ -2659,13 +2778,14 @@
       Object.keys(hingeBodies).forEach(function (idx) {
         lines.push("  MF sinB" + idx + ", cosB" + idx + "; dfSinCos(" + B(idx) + ".angle, sinB" + idx + ", cosB" + idx + ");");
       });
-      hingeAnchors.forEach(function (hg, hi) {
-        lines.push("  DHingePre hingePre" + hi + " = " + (hg.aIsWorld
-          ? "dfPrepareWorldHinge(HINGE" + hi + "_A, " + massArgs(hg.b) + ", HINGE" + hi + "_B, " + trig(hg.b) + ");"
-          : "dfPrepareHinge(" + massArgs(hg.a) + ", HINGE" + hi + "_A, " + trig(hg.a) + ", " +
-            massArgs(hg.b) + ", HINGE" + hi + "_B, " + trig(hg.b) + ");"));
-      });
+      hingeAnchors.forEach(function (hg, hi) { lines.push("  DHingePre hingePre" + hi + " = " + hingePrepare(hg, hi)); });
       if (hingeAnchors.length) lines.push("");
+    }
+    function hingePrepare(hg, hi) {
+      return hg.aIsWorld
+        ? "dfPrepareWorldHinge(HINGE" + hi + "_A, " + massArgs(hg.b) + ", HINGE" + hi + "_B, " + trig(hg.b) + ");"
+        : "dfPrepareHinge(" + massArgs(hg.a) + ", HINGE" + hi + "_A, " + trig(hg.a) + ", " +
+          massArgs(hg.b) + ", HINGE" + hi + "_B, " + trig(hg.b) + ");";
     }
 
     // Reads the HINGEn_A/B parameters rather than constructing vec2(...) here.
@@ -2700,6 +2820,32 @@
         : "solveContactPosition(" + B(a) + ", BODY" + a + "_INV_MASS, " + B(b) + ", BODY" + b + "_INV_MASS, " + contactExpr + ");";
     }
 
+    function chainTrigLines(ind, c) {
+      if (!df) c.bodies.forEach(function (m) { lines.push(ind + sinCosDecl(chSin(m), chCos(m), B(m) + ".angle")); });
+      chainSides(c, function (sd) {
+        lines.push(ind + E.vecType + " " + chArm(sd) + " = " + E.rotateBy(sd.param, chSin(sd.body), chCos(sd.body)) + ";");
+      });
+    }
+    // A hit chain's velocities are made to agree at its hinges before the solve.
+    splitChains.forEach(function (c) {
+      // One pass is exact for a lone hinge.
+      if (c.H.length === 1 && !chRubbed) {
+        var lone = shakenIndex[c.H[0]];
+        lines.push("  if (chHit" + c.id + ") { " + hingeCall(hingeAnchors[lone], lone, "velocity") + " }");
+        return;
+      }
+      lines.push("  if (chHit" + c.id + ") {");
+      if (chRubbed) lines.push("    " + E.scalarType + " chRub = " + E.advanceVelocityRaw + "(" + E.vec(chOne, E.zero) + ", " + E.halfDT + ", " + E.zeroVec + ").x;");
+      chainTrigLines("    ", c);
+      c.bodies.forEach(function (m) {
+        lines.push("    " + E.vecType + " chV" + m + " = " + E.vec(B(m) + ".vx", B(m) + ".vy") + "; " + E.scalarType + " chW" + m + " = " + B(m) + ".w;");
+      });
+      hingeProjectLines("    ", "chV", "chW", chArm, chRubbed ? "chRub" : null, c);
+      c.bodies.forEach(function (m) {
+        lines.push("    " + B(m) + ".vx = chV" + m + ".x; " + B(m) + ".vy = chV" + m + ".y; " + B(m) + ".w = chW" + m + ";");
+      });
+      lines.push("  }");
+    });
     // A line pair's restitution, from the velocities leg 1 left.
     pairs.forEach(function (pair) {
       if (!twoSlots(pair)) return;
@@ -2754,11 +2900,156 @@
         if (!consts[ep].isAnchored) lines.push("  " + E.vecType + " bEnd" + ep + " = " + E.vec(B(ep) + ".x", B(ep) + ".y") + ";");
       }
     }
+    // The velocity passes that end a hit chain's second part, then any pair's turn. With `part` the passes count
+    // for that share of the step.
+    function chainEndLines(ind, c, part) {
+      var his = c.H.map(function (h) { return shakenIndex[h]; });
+      if (part) c.bodies.forEach(function (m) {
+        lines.push(ind + E.vecType + " chWasV" + m + " = " + E.vec(B(m) + ".vx", B(m) + ".vy") + "; " + E.scalarType + " chWasW" + m + " = " + B(m) + ".w;");
+      });
+      if (df) {
+        c.bodies.forEach(function (m) { lines.push(ind + "dfSinCos(" + B(m) + ".angle, " + trig(m) + ");"); });
+        his.forEach(function (hi) { lines.push(ind + "hingePre" + hi + " = " + hingePrepare(hingeAnchors[hi], hi)); });
+      }
+      lines.push(ind + "for (int iter = 0; iter < " + velIterCount + "; iter++) {");
+      his.forEach(function (hi) { lines.push(ind + "  " + hingeCall(hingeAnchors[hi], hi, "velocity")); });
+      lines.push(ind + "}");
+      if (part) c.bodies.forEach(function (m) {
+        ["vx", "vy", "w"].forEach(function (f) {
+          var was = f === "w" ? "chWasW" + m : "chWasV" + m + "." + f.charAt(1);
+          lines.push(ind + B(m) + "." + f + " = " + E.add(was, E.mul(E.sub(B(m) + "." + f, was), part)) + ";");
+        });
+      });
+      if (df) c.bodies.forEach(function (m) {
+        if (pairTurns[m]) lines.push(ind + "dfTurn(" + B(m) + ".angle, " + trig(m) + ", " + pairTurns[m] + ");");
+      });
+      lines.push(ind + "chDone" + c.id + " = true;");
+    }
+    function chSpinOk(w, h) {
+      return df ? "!dfGreater(dfMul(dfAbs(" + w + "), dfAbs(" + h + ")), DF_ONE)" : "abs(" + w + ") * abs(" + h + ") <= " + fnum(PE.HINGE_SHAKE_SPIN_LIMIT);
+    }
+    // PhysicsEngine.step's second part for each hit chain. One it cannot close takes the plain leg below.
+    splitChains.forEach(function (c) {
+      var id = c.id;
+      lines.push("  bool chDone" + id + " = false;");
+      lines.push("  if (chHit" + id + ") {");
+      lines.push("    " + E.scalarType + " chRest = " + E.sub(E.DT, "chT" + id) + ";");
+      lines.push("    " + E.scalarType + " chOver = " + chMax("chRest", splitFloor) + ";");
+      if (!hingeSub) {
+        c.bodies.forEach(function (m) {
+          lines.push("    " + E.vecType + " chV" + m + " = " + advance(m, E.vec(B(m) + ".vx", B(m) + ".vy"), E.sub(E.DT, "body" + m + "TKick")) + ";");
+          lines.push("    " + E.scalarType + " chW" + m + " = " + (turned[m] ? spinExpr(m, "chRest") : B(m) + ".w") + ";");
+        });
+        lines.push("    if (" + c.bodies.map(function (m) { return chSpinOk("chW" + m, "chRest"); }).join(" && ") + ") {");
+        chainTrigLines("      ", c);
+        c.bodies.forEach(function (m) {
+          lines.push("      " + E.vecType + " chDv" + m + " = " + E.zeroVec + "; " + E.scalarType + " chDw" + m + " = " + E.zero + ";");
+        });
+        lines.push("      for (int sh = 0; sh < " + PE.hingeShakeIterations(c.H.length) + "; sh++) {");
+        hingeNewtonLines("        ", {
+          angle: function (i) { return B(i) + ".angle"; }, pos: B,
+          w: "chW", v: "chV", dv: "chDv", dw: "chDw", h: "chRest", hDiv: "chOver", r0: chArm,
+        }, c);
+        lines.push("      }");
+        c.bodies.forEach(function (m) {
+          lines.push("      " + B(m) + ".vx = " + E.add("chV" + m + ".x", "chDv" + m + ".x") + "; " + B(m) + ".vy = " + E.add("chV" + m + ".y", "chDv" + m + ".y") + ";");
+          lines.push("      " + B(m) + ".w = " + E.add("chW" + m, "chDw" + m) + ";");
+          lines.push("      " + B(m) + ".x = " + E.add(B(m) + ".x", E.mul(B(m) + ".vx", "chRest")) + "; " + B(m) + ".y = " + E.add(B(m) + ".y", E.mul(B(m) + ".vy", "chRest")) + ";");
+          lines.push("      " + B(m) + ".angle = " + E.add(B(m) + ".angle", E.mul(B(m) + ".w", "chRest")) + ";");
+        });
+        lines.push("      " + E.scalarType + " chPart = " + E.div("chRest", E.DT) + ";");
+        chainEndLines("      ", c, "chPart");
+        lines.push("    }");
+      } else {
+        lines.push("    float chRate = chRateOut" + id + ";");
+        chainSides(c, function (sd) { hingedRateLines("    ", sd, "chRate"); });
+        // At most half the most a step takes.
+        lines.push("    int chK = max(min(int(min(ceil(chRate * u_substepScale), float(u_substepN))), (u_substepN + 1) / 2), 1);");
+        var perK = function (x) { return df ? "dfDiv(" + x + ", dfFromFloat(float(chK)))" : x + " / float(chK)"; };
+        lines.push("    " + E.scalarType + " chH = " + perK("chRest") + ", chHOver = " + perK("chOver") + ";");
+        if (hingeRub) lines.push("    " + E.scalarType + " chRubStep = " + E.mul(df ? "DF_FRICTION" : "FRICTION", E.halfDT) + ";");
+        c.bodies.forEach(function (m) {
+          lines.push("    " + E.vecType + " chP" + m + " = " + E.vec(B(m) + ".x", B(m) + ".y") + ", chV" + m + " = " + E.vec(B(m) + ".vx", B(m) + ".vy") +
+            ", chA" + m + " = " + accelFor(m) + ";");
+          lines.push("    " + E.scalarType + " chW" + m + " = " + B(m) + ".w, chAng" + m + " = " + B(m) + ".angle, chSn" + m + " = " + E.zero + ", chCs" + m + " = " + chOne + ";");
+          lines.push("    " + (df ? "chSn" + m + " = sinB" + m + "; chCs" + m + " = cosB" + m + ";"
+            : "chSn" + m + " = sin(" + B(m) + ".angle); chCs" + m + " = cos(" + B(m) + ".angle);"));
+        });
+        var armLines = function (ind) {
+          chainSides(c, function (sd) {
+            lines.push(ind + chArm(sd) + " = " + E.rotateBy(sd.param, "chSn" + sd.body, "chCs" + sd.body) + ";");
+          });
+        };
+        chainSides(c, function (sd) { lines.push("    " + E.vecType + " " + chArm(sd) + " = " + E.zeroVec + ";"); });
+        armLines("    ");
+        var kickLine = function (m, first) {
+          if (!hingeRub) return "chV" + m + " = " + E.advanceVelocity + "(chV" + m + ", chHalf, chA" + m + ");";
+          var kicked = hingedKickExpr("chV" + m, "chHalf", "chA" + m, "chRub", first);
+          return "chV" + m + " = " + (df ? "dfSoftCap(" + kicked + ", dfSoftCapScale(chV" + m + ", chHalf))" : "(" + kicked + ") * softCapScale(chV" + m + ", chHalf)") + ";";
+        };
+        var legOf = function (x) { return E.mul(x, "s % 3 == 1 ? " + cLit(1 - 2 * legC) + " : " + cLit(legC)); };
+        lines.push("    bool chOk = true;");
+        lines.push("    for (int s = 0; s < 3 * u_substepN; s++) {");
+        lines.push("      if (s < 3 * chK) {");
+        lines.push("        " + E.scalarType + " chLeg = " + legOf("chH") + ", chLegOver = " + legOf("chHOver") + ";");
+        lines.push("        " + E.scalarType + " chHalf = " + (df ? "dfMulPow2(chLeg, 0.5)" : "0.5 * chLeg") + ";");
+        if (hingeRub) {
+          lines.push("        " + E.scalarType + " chRub = " + E.mul(df ? "DF_FRICTION" : "FRICTION", "chHalf") + ";");
+          lines.push("        " + E.scalarType + " chLin = " + E.div(chOne, E.add(chOne, "chRub")) + ";");
+        }
+        c.bodies.forEach(function (m) { lines.push("        if (!(" + chSpinOk("chW" + m, "chLeg") + ")) chOk = false;"); });
+        c.bodies.forEach(function (m) { lines.push("        " + kickLine(m, true)); });
+        c.bodies.forEach(function (m) {
+          lines.push("        " + E.vecType + " chDv" + m + " = " + E.zeroVec + "; " + E.scalarType + " chDw" + m + " = " + E.zero +
+            ", chDwWas" + m + " = " + E.zero + ", chSE" + m + " = " + E.zero + ", chCE" + m + " = " + chOne + ";");
+        });
+        lines.push("        for (int sh = 0; sh < " + PE.HINGE_SUBSTEP_ITERATIONS + "; sh++) {");
+        c.bodies.forEach(function (m) { lines.push("          chDwWas" + m + " = chDw" + m + ";"); });
+        hingeNewtonLines("          ", {
+          angle: function (i) { return "chAng" + i; }, pos: function (i) { return "chP" + i; },
+          w: "chW", v: "chV", dv: "chDv", dw: "chDw", h: "chLeg", hDiv: "chLegOver", r0: chArm, lin: hingeRub ? "chLin" : null,
+        }, c);
+        c.bodies.forEach(function (m) { lines.push("          chSE" + m + " = shSE" + m + "; chCE" + m + " = shCE" + m + ";"); });
+        lines.push("        }");
+        c.bodies.forEach(function (m) {
+          lines.push("        { " + E.scalarType + " d = " + E.mul(E.sub("chDw" + m, "chDwWas" + m), "chLeg") + "; " + E.scalarType + " d2 = " + E.mul("d", "d") + ";");
+          lines.push("          " + E.scalarType + " sd = " + E.mul("d", E.sub(chOne, E.mul("d2", cLit(1 / 6)))) + ";");
+          lines.push("          " + E.scalarType + " cd = " + E.add(E.sub(chOne, E.mul("d2", cLit(0.5))), E.mul(E.mul("d2", "d2"), cLit(1 / 24))) + ";");
+          lines.push("          chSn" + m + " = " + E.add(E.mul("chSE" + m, "cd"), E.mul("chCE" + m, "sd")) + "; chCs" + m + " = " + E.sub(E.mul("chCE" + m, "cd"), E.mul("chSE" + m, "sd")) + "; }");
+        });
+        c.bodies.forEach(function (m) {
+          lines.push("        chV" + m + " = " + E.vadd("chV" + m, "chDv" + m) + "; chW" + m + " = " + E.add("chW" + m, "chDw" + m) + ";");
+          lines.push("        chP" + m + " = " + E.vadd("chP" + m, chScale("chV" + m, "chLeg")) + ";");
+          lines.push("        chAng" + m + " = " + E.add("chAng" + m, E.mul("chW" + m, "chLeg")) + ";");
+        });
+        armLines("        ");
+        c.bodies.forEach(function (m) { lines.push("        " + kickLine(m, false)); });
+        if (hingeRub) hingeProjectLines("        ", "chV", "chW", chArm, null, c);
+        lines.push("      }");
+        lines.push("    }");
+        lines.push("    if (chOk) {");
+        var back = df ? "dfNeg(DF_HALF_DT)" : "-0.5 * DT";
+        if (hingeRub) lines.push("      " + E.scalarType + " chLinEnd = " + E.div(chOne, E.sub(chOne, "chRubStep")) + ";");
+        c.bodies.forEach(function (m) {
+          lines.push("      " + E.vecType + " chEnd" + m + " = " + (hingeRub ? hingedKickExpr("chV" + m, back, "chA" + m, E.neg("chRubStep"), true)
+            : E.advanceVelocityRaw + "(chV" + m + ", " + back + ", chA" + m + ")") + ";");
+        });
+        hingeProjectLines("      ", "chEnd", "chW", chArm, hingeRub ? "chLinEnd" : null, c);
+        c.bodies.forEach(function (m) {
+          lines.push("      " + B(m) + ".x = chP" + m + ".x; " + B(m) + ".y = chP" + m + ".y; " + B(m) + ".angle = chAng" + m + ";");
+          lines.push("      " + B(m) + ".vx = chEnd" + m + ".x; " + B(m) + ".vy = chEnd" + m + ".y; " + B(m) + ".w = chW" + m + ";");
+        });
+        chainEndLines("      ", c);
+        lines.push("    }");
+      }
+      lines.push("  }");
+    });
     // Leg 2: the rest of the step, and of the kick, on the post-impulse velocity; no contact means identity.
     for (var g2 = 0; g2 < n; g2++) {
-      if (consts[g2].isAnchored || !paired[g2]) continue;
+      if (consts[g2].isAnchored || !stops[g2]) continue;
       var t2 = "body" + g2 + "TRest";
       lines.push("  " + E.scalarType + " " + t2 + " = " + E.sub(E.DT, "body" + g2 + "THit") + ";");
+      if (chainOf[g2]) lines.push("  if (!chDone" + chainOf[g2].id + ") {");
       if (bounceBody[g2]) {
         // From the contact: move on its pull, then the velocity on the pull there and at the end, linear between,
         // stored half a step behind as every other step leaves it.
@@ -2799,6 +3090,7 @@
       } else {
         lines.push("  " + B(g2) + ".angle = " + E.add(B(g2) + ".angle", E.mul(B(g2) + ".w", t2)) + ";");
       }
+      if (chainOf[g2]) lines.push("  }");
     }
     Object.keys(pairTurns).forEach(function (idx) {
       lines.push("  " + B(idx) + ".angle = " + E.add(B(idx) + ".angle", pairTurns[idx]) + ";");

@@ -10,7 +10,7 @@
   var LINK = "#map/v:1.0,body:ci:1.7689:460.62:0:45;ci:-1.7689:-420.12:0:85.5!,xinp:0.x,yinp:0.y,outp:0.y,step:3100," +
     "frmw:1080,frmh:1590,ctrx:-3.5378000000000611180439827923619,ctry:-.000062743810571888989173147963," +
     "zoom:7.332142487e24,insp:p:-.0510528407:.1080651572;p:.3482320222:.105681367";
-  var RUNS = "assets/tutorial-separation.json?v=m339";
+  var RUNS = "assets/tutorial-separation.json?v=m340";
   var PLAY_SECONDS = 6.1; // the whole run plays in this long
 
   var STAGE_ASPECT = 16 / 9; // the picture's shape, black bars around it in a window of any other
